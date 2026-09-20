@@ -1,6 +1,6 @@
 {
-  "name": "DeepSeek Harness",
-  "short_name": "DSH",
+  "name": "STP Harness",
+  "short_name": "STP",
   "start_url": "./",
   "scope": "./",
   "display": "fullscreen",
