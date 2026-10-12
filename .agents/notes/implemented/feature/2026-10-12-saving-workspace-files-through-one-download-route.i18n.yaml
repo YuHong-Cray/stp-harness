@@ -1,0 +1,19 @@
+# Bilingual-pair consistency record for 2026-10-12-saving-workspace-files-through-one-download-route.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/feature/2026-10-12-saving-workspace-files-through-one-download-route.md
+/agent-note-saving-workspace-files-through-one-download-route:
+  en: af2d01839614617a
+  zh: f6e5158564e6afcd
+/agent-note-saving-workspace-files-through-one-download-route/problem:
+  en: 5b2d49f9081deaa4
+  zh: bf9fb2300c6c89d1
+/agent-note-saving-workspace-files-through-one-download-route/decision:
+  en: 58a5b03c1cf43519
+  zh: 1588909110925a99
+/agent-note-saving-workspace-files-through-one-download-route/alternatives-considered:
+  en: a2bd34c8fd59a470
+  zh: ff1412181457d0c3
+/agent-note-saving-workspace-files-through-one-download-route/consequences:
+  en: 66162dc0e017ab4a
+  zh: 605169272370caeb

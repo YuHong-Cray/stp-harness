@@ -1,5 +1,5 @@
 ---
-description: "Workspace file service for the web GUI: bounded reads and target-scoped filesystem watches, plus directory listing inside the Session workspace root."
+description: "Workspace file service for the web GUI: bounded reads and target-scoped filesystem watches, plus directory listing and whole-file downloads inside the Session workspace root."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Use this package to preview files readable through a Session's filesystem from the web client. It reads UTF-8 text by page, reads bounded byte windows or complete files, resolves related files from a base file's directory, and reports file metadata. Follow changes to a file or a directory's direct entries. File reads and watches may target paths outside the workspace; directory listing and watches remain workspace-scoped. The service exposes no mutation operation.
+Use this package to preview files readable through a Session's filesystem from the web client. It reads UTF-8 text by page, reads bounded byte windows or complete files, resolves related files from a base file's directory, and reports file metadata. Follow changes to a file or a directory's direct entries. File reads and watches may target paths outside the workspace; directory listing and watches remain workspace-scoped. One HTTP route saves a whole file, or a directory as a ZIP archive, and that route stays inside the workspace root. The service exposes no mutation operation.
 
 ## Table of Contents
 
@@ -57,6 +57,12 @@ Every operation first uses `lstat` to reject a missing path or the wrong file ki
 
 `changes` is a `stream` Remote accepting only a target path. The Host derives the target's type from `stat` and requires workspace containment whenever that type is a directory, including after a type change. A generation registers its observation queue, resolves the target, and starts `fs.watch` before yielding `{ kind: 'ready' }`. It then yields `{ kind: 'change', change }`, where `change` is current stat metadata `{ absolutePath, version }` or `{ absolutePath, absent: true }`. Local providers use Chokidar; directories watch only direct entries. Matching `fs/observed` emissions also invalidate the target. The generation queues changes during setup. Cancellation closes the watcher independently of consumer pulls, and generation or plugin teardown awaits closure. Missing files remain watchable for same-path recreation while their parent directory remains.
 
+### Whole-file download
+
+`GET` and `HEAD` on `/api/workspace.download` answer a browser save of one entry: `?sessionId=<id>&path=<absolute or workspace-relative path>`. The path travels as a query parameter, so a name holding a separator, a `#`, or a `%` arrives whole. The route is registered by the plugin only when Connection is present; its absolute form is exported as `WORKSPACE_DOWNLOAD_PATH` from the browser-safe `./routes` export, next to the document-relative `WORKSPACE_DOWNLOAD_ROUTE` a Client puts in an anchor.
+
+Unlike the file-read methods, this exit is confined to the Session's workspace root in both directions: the resolved target must lie inside the root, and so must every entry the archive walk visits, so a symlink pointing out is refused as a direct target and skipped inside a directory. A file answers its own bytes as `application/octet-stream` with an attachment header naming its basename, read in 256 KiB ranges so a large file never sits in Host memory whole. A directory answers a streamed ZIP whose entries are collected depth-first and compressed as they are read; `HEAD` answers the same headers with no body and reads nothing. Statuses are HTTP rather than Remote codes: `400` for a missing parameter, `404` for an unknown Session or a missing entry, `403` for a path outside the root, `413` for a configured cap, `415` for an entry that is neither file nor directory, and `500` for a filesystem failure carrying no mapped code. Caller cancellation ends both the read and the walk.
+
 ### Configuration
 
 | Field | Default | Meaning |
@@ -65,6 +71,8 @@ Every operation first uses `lstat` to reject a missing path or the wrong file ki
 | `maxFileBytes` | `33554432` (32 MiB) | Inclusive complete-file cap for `readBytes` without `range`; larger files fail with `too-large` |
 | `maxLines` | `5000` | Default and largest page size in lines; a larger `limit` is refused |
 | `maxEntries` | `2000` | Cap on returned directory entries; the rest is dropped and reported cut |
+| `maxDownloadBytes` | `536870912` (512 MiB) | Inclusive cap on one download: a file's size, or the summed size of an archive's entries; larger fails `413` |
+| `maxArchiveEntries` | `20000` | Cap on files collected for one archive; a directory above it fails `413` and yields no archive |
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-api-workspace-files) is the exhaustive source for every accepted field and its JSDoc.
 
@@ -102,6 +110,9 @@ Complete-file reads delegate size enforcement to `fs.readBytes` and return raw b
 |---|---|
 | [`src/index.ts`](src/index.ts) | `WorkspaceFiles`: the `workspaceFiles` service and Remote namespace, `Config`, the gates, the page cutter, `read`, `readBytes`, `stat`, `list` |
 | [`src/changes.ts`](src/changes.ts) | `WorkspaceChangeFeed`: target watchers, matching `fs/observed` notifications, and one queue per generation |
+| [`src/download.ts`](src/download.ts) | `workspaceDownloadResponse` and `registerWorkspaceDownload`: the whole-file exit, its streamed ZIP, and its caps |
+| [`src/routes.ts`](src/routes.ts) | `WORKSPACE_DOWNLOAD_PATH` and the document-relative `WORKSPACE_DOWNLOAD_ROUTE`, published as `./routes` for Client packages |
+| [`src/scope.ts`](src/scope.ts) | `resolveWorkspaceFileScope`: live Session header, then persistence `stat`, then the sandbox root |
 | [`src/types.ts`](src/types.ts) | Wire types and the `RemoteErrorDetailsMap` codes, published as `./types` for Client packages |
 | [`src/client/index.ts`](src/client/index.ts), [`provider.ts`](src/client/provider.ts), [`change-feed.ts`](src/client/change-feed.ts) | Browser plugin, file metadata, and per-target change feeds |
 | [`src/client/types.ts`](src/client/types.ts), [`remote.ts`](src/client/remote.ts) | Resource values, parameters, Client error codes, and generated Remote types |
@@ -140,6 +151,8 @@ None; this package neither assembles nor sends a provider request.
 - **Provider watch support** — unsupported backends, including SSH, report `watch-unsupported`; ordinary reads and manual refresh remain available, without polling for external changes.
 - **Linux parent-directory recreation** — automatic watch recovery after a parent directory is deleted and recreated is deferred; see [fs-local](../../fs/fs-local/README.md).
 - **Directory scope only** — directory listing and watches stay inside the Session workspace; file reads and watches use the filesystem backend's read authority.
+- **Download is workspace-confined** — unlike `read`, `readBytes`, and `stat`, the download route refuses anything outside the Session workspace root and skips outside links inside an archive, so a file previewable from outside the workspace cannot be saved through it.
+- **An archive is a snapshot** — entries are listed and read as the walk proceeds, so a concurrent write may or may not be reflected, and the archive carries no version.
 - **No total line count** — a page reports `eof`, not how many lines follow; a consumer that needs the total pages to the end or estimates from `bytes`.
 - **One giant line has no page** — a single line above `maxBytes` fails `too-large` at every window that includes it, because pages are cut by lines, not bytes.
 - **Reads are not transactional** — result metadata comes from stat before content is read; a concurrent write can make the reported version and returned contents differ.

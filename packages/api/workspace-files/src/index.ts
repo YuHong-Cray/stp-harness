@@ -10,6 +10,11 @@
  * remain workspace-scoped. File-kind checks and configured read caps apply to
  * every preview; this service exposes no mutations.
  *
+ * The one whole-file exit is the download route in `download.ts`, addressed by
+ * a browser with a Session id and a path. Unlike the previews it is
+ * workspace-confined in both directions, because it answers a click in the
+ * workspace tree rather than a path the reader already holds.
+ *
  * A page is cut from `streamText`, which decodes and rejects non-UTF-8 as it
  * goes, so the file is read only up to the first character past the page and
  * never held whole in memory; the NUL scan runs on the page itself.
@@ -30,6 +35,8 @@ import type {} from '@deepseek-ai/dsh-session-persistence'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { Remote, RemoteError, TypertRemoteService, type TypertLookup } from '@deepseek-ai/dsh-typert-protocol'
 import { WorkspaceChangeFeed } from './changes.ts'
+import { registerWorkspaceDownload } from './download.ts'
+import { resolveWorkspaceFileScope } from './scope.ts'
 import type {
   WorkspaceByteRange,
   WorkspaceByteReadOptions,
@@ -66,7 +73,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   }
 }
 
-/** Deployment caps on one page or one listing. */
+/** Deployment caps on one page, one listing, or one download. */
 export interface Config {
   /**
    * Inclusive byte cap on one page's text and on one byte window.
@@ -82,6 +89,17 @@ export interface Config {
   readonly maxLines: number
   /** Cap on returned directory entries; the rest is dropped and reported cut. */
   readonly maxEntries: number
+  /**
+   * Inclusive cap on the workspace bytes one download response may carry: a
+   * file's own size, or the uncompressed total of one directory archive.
+   *
+   * A download is streamed, so this bounds what one click puts on the wire
+   * rather than what the Host can hold in memory; it sits above the read caps a
+   * preview answers to for that reason.
+   */
+  readonly maxDownloadBytes: number
+  /** Cap on the files one directory archive may carry; a larger directory is refused, not cut. */
+  readonly maxArchiveEntries: number
 }
 
 /** One page cut from a decoded text stream. */
@@ -188,6 +206,8 @@ export class WorkspaceFiles extends TypertRemoteService {
     maxFileBytes: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER - 1).default(32 * 1024 * 1024),
     maxLines: z.number().step(1).min(1).default(5000),
     maxEntries: z.number().step(1).min(1).default(2000),
+    maxDownloadBytes: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER - 1).default(512 * 1024 * 1024),
+    maxArchiveEntries: z.number().step(1).min(1).default(20000),
   })
 
   private readonly feed: WorkspaceChangeFeed
@@ -205,18 +225,13 @@ export class WorkspaceFiles extends TypertRemoteService {
         wire: 'workspaceFileScopeId',
         hostTypeSymbol: '@deepseek-ai/dsh-api-workspace-files#WorkspaceFileScope',
         wireTypeSymbol: '@deepseek-ai/dsh-session/types#SessionId',
-        resolve: async (sessionId) => {
-          const live = scope.sessions.get(sessionId)?.header
-          const stored = live === undefined
-            ? await scope.get('sessionPersistence')?.stat(sessionId)
-            : undefined
-          const header = live ?? stored?.header
-          if (header === undefined) return undefined
-          return {
-            sessionId,
-            workspaceRoot: header.cwd ?? scope.sandboxPolicy.workspaceRoot,
-          }
-        },
+        resolve: sessionId => resolveWorkspaceFileScope(scope, sessionId),
+      })
+    })
+    ctx.inject(['connection', 'fs', 'sandboxPolicy'], (downloadCtx) => {
+      registerWorkspaceDownload(downloadCtx, {
+        maxDownloadBytes: config.maxDownloadBytes,
+        maxArchiveEntries: config.maxArchiveEntries,
       })
     })
   }

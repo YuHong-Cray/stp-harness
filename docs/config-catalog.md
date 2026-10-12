@@ -322,10 +322,10 @@ export interface Config {
 ## `@deepseek-ai/dsh-api-workspace-files`
 
 - `inject`: `fs` · `sandboxPolicy` · `sessions` · `typert`
-- `source`: [`packages/api/workspace-files/src/index.ts:70`](../packages/api/workspace-files/src/index.ts)
+- `source`: [`packages/api/workspace-files/src/index.ts:77`](../packages/api/workspace-files/src/index.ts)
 
 ```ts config-catalog
-/** Deployment caps on one page or one listing. */
+/** Deployment caps on one page, one listing, or one download. */
 export interface Config {
   /**
    * Inclusive byte cap on one page's text and on one byte window.
@@ -341,6 +341,17 @@ export interface Config {
   readonly maxLines: number
   /** Cap on returned directory entries; the rest is dropped and reported cut. */
   readonly maxEntries: number
+  /**
+   * Inclusive cap on the workspace bytes one download response may carry: a
+   * file's own size, or the uncompressed total of one directory archive.
+   *
+   * A download is streamed, so this bounds what one click puts on the wire
+   * rather than what the Host can hold in memory; it sits above the read caps a
+   * preview answers to for that reason.
+   */
+  readonly maxDownloadBytes: number
+  /** Cap on the files one directory archive may carry; a larger directory is refused, not cut. */
+  readonly maxArchiveEntries: number
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-api-workspace-files -->

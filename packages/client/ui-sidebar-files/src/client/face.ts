@@ -17,6 +17,10 @@
  * `signal`: a request is not made for a record that already ended, and when the
  * record goes away the bucket and the tab's listing bookkeeping are forgotten,
  * so no later settlement writes to it.
+ *
+ * The download is the one gesture that neither lists nor writes: it names an
+ * address on the Host's download route and presses it, so the bytes go to the
+ * browser rather than into the tree.
  */
 import type { ClientRemote, RemoteResult } from '@deepseek-ai/dsh-api-remotes/client'
 import type { BoundActions } from '@deepseek-ai/dsh-client-store'
@@ -26,6 +30,8 @@ import type { DirLevel, createFilesStore } from './store.ts'
 import type { WorkspaceFileWatchFrame } from '@deepseek-ai/dsh-api-workspace-files/types'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { DirectoryNode } from './directory-node.ts'
+import { downloadHref, downloadName, startDownload } from './download.ts'
+import type { DownloadKind } from './download.ts'
 
 /**
  * Observe one directory without recursively watching its descendants.
@@ -141,6 +147,16 @@ export interface FilesInjected {
    * @param signal - the tab record's lifetime.
    */
   readonly toggle: (tabId: TabId, parentPath: string, path: string, expanded: readonly string[], signal: AbortSignal) => void
+  /**
+   * Ask the browser to save one entry: a file's own bytes, a directory's archive.
+   *
+   * Nothing is listed or stored: the entry's path and the session this face was
+   * bound to are the whole request, and the bytes go to the browser rather than
+   * through the tree.
+   * @param path - absolute entry path, as the tree lists it.
+   * @param kind - whether the entry is a file or a directory.
+   */
+  readonly download: (path: string, kind: DownloadKind) => void
 }
 
 /**
@@ -216,6 +232,7 @@ export function filesFace(
         else parent?.expand(path, next)
         actions.toggled(tabId, path)
       },
+      download: (path, kind) => { startDownload(downloadHref(sessionId, path), downloadName(path, kind)) },
     }
   }
 }

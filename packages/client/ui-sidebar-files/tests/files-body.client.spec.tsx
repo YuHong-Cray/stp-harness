@@ -289,6 +289,61 @@ describe('FilesBody', () => {
     expect(view.container.querySelector('[data-files-state="tree"]')).toBeNull()
     expect(script.list).toHaveBeenCalledTimes(1)
   })
+
+  it('a secondary press on a file row saves that file and closes the menu', async () => {
+    const { view, script, download } = mountBody()
+    await act(() => script.watches.ready(ROOT))
+    await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
+    fireEvent.contextMenu(view.container.querySelector(`[data-files-path="${ROOT}/README.md"]`)!)
+    const item = view.getByRole('menuitem', { name: zh['menu.download'] })
+    fireEvent.click(item)
+    expect(download).toHaveBeenCalledTimes(1)
+    expect(download).toHaveBeenCalledWith(`${ROOT}/README.md`, 'file')
+    expect(view.queryByRole('menuitem')).toBeNull()
+  })
+
+  it('a secondary press on a directory row offers the archive and saves the directory', async () => {
+    const { view, script, download } = mountBody()
+    await act(() => script.watches.ready(ROOT))
+    await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
+    fireEvent.contextMenu(view.container.querySelector(`[data-files-path="${ROOT}/src"]`)!)
+    expect(view.getByRole('menuitem', { name: zh['menu.downloadArchive'] })).toBeDefined()
+    fireEvent.click(view.getByRole('menuitem', { name: zh['menu.downloadArchive'] }))
+    expect(download).toHaveBeenCalledWith(`${ROOT}/src`, 'directory')
+  })
+
+  it('a secondary press inside an expanded directory belongs to the pressed row, not the row holding it', async () => {
+    const { view, script, download } = mountBody()
+    await act(() => script.watches.ready(ROOT))
+    await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
+    act(() => { fireEvent.click(view.container.querySelector(`[data-files-path="${ROOT}/src"] > button`)!) })
+    await act(() => script.watches.ready(`${ROOT}/src`))
+    await act(() => script.settle({ ok: true, value: { entries: [{ name: 'a.ts', type: 'file' }], truncated: false } }))
+    fireEvent.contextMenu(view.container.querySelector(`[data-files-path="${ROOT}/src/a.ts"]`)!)
+    // The ancestor row is a directory, so its own row would have offered an archive.
+    expect(view.queryAllByRole('menuitem').map(row => row.textContent)).toEqual([zh['menu.download']])
+    fireEvent.click(view.getByRole('menuitem', { name: zh['menu.download'] }))
+    expect(download).toHaveBeenCalledWith(`${ROOT}/src/a.ts`, 'file')
+  })
+
+  it('a secondary press on an entry that is neither file nor directory offers nothing to save', async () => {
+    const { view, script, download } = mountBody()
+    await act(() => script.watches.ready(ROOT))
+    await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
+    fireEvent.contextMenu(view.container.querySelector(`[data-files-path="${ROOT}/pipe"]`)!)
+    expect(view.queryByRole('menuitem')).toBeNull()
+    expect(download).not.toHaveBeenCalled()
+  })
+
+  it('a dismissed save menu saves nothing', async () => {
+    const { view, script, download } = mountBody()
+    await act(() => script.watches.ready(ROOT))
+    await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
+    fireEvent.contextMenu(view.container.querySelector(`[data-files-path="${ROOT}/src"]`)!)
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(view.queryByRole('menuitem')).toBeNull()
+    expect(download).not.toHaveBeenCalled()
+  })
 })
 
 describe('orderEntries', () => {

@@ -5,10 +5,14 @@
  * for goes through its injected face. The component itself only decides what to
  * draw for each absolute path and what a click means: a directory toggles, a
  * file opens through the owner's `tabActions` for a `file:` viewer to claim, and
- * anything else is shown but refuses to open. The header uses the shared
- * PathLabel for the root, followed by reload and workspace directory actions.
+ * anything else is shown but refuses to open. A secondary press on a file or
+ * directory row opens a menu that saves it — the file's own bytes, or the
+ * directory as an archive the Host packs — because the tree otherwise shows a
+ * workspace the reader can look at but cannot take away. The header uses the
+ * shared PathLabel for the root, followed by reload and workspace directory
+ * actions.
  */
-import { useEffect, useLayoutEffect, useRef } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import clsx from 'clsx'
 import type { RemoteFailure } from '@deepseek-ai/dsh-api-remotes/client'
@@ -16,13 +20,14 @@ import type {
   PropsLocale, PropsRenderSlots, PropsRuntime, PropsStore, TranslateNS,
 } from '@deepseek-ai/dsh-client-ui-slots'
 import {
-  FileTypeIcon, IconFolderCloseRegular, IconFolderOpenRegular, IconRefreshOutlineRegular, Tooltip, classifyFileType,
-  IconPauseOutlineRegular, IconPlayOutlineRegular, PathLabel,
+  FileTypeIcon, IconDownloadOutlineRegular, IconFolderCloseRegular, IconFolderOpenRegular, Menu, Tooltip, classifyFileType,
+  IconRefreshOutlineRegular, IconPauseOutlineRegular, IconPlayOutlineRegular, PathLabel,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { fileAddressFor } from '@deepseek-ai/dsh-util-workspace-path'
 import type { WorkspaceDirectoryEntry } from '@deepseek-ai/dsh-api-workspace-files/types'
 import { childPath } from './face.ts'
 import type { FilesInjected } from './face.ts'
+import type { DownloadKind } from './download.ts'
 import type {} from './locales.ts'
 import type { FilesTabState, createFilesStore } from './store.ts'
 import css from './FilesBody.module.css'
@@ -69,12 +74,22 @@ export function failureLine(t: TranslateNS<'sidebarFiles'>, failure: RemoteFailu
   }
 }
 
-/** What every level shares: the tab's tree and the two gestures. */
+/** What every level shares: the tab's tree and the three gestures. */
 interface TreeContext {
   readonly state: FilesTabState
   readonly onToggle: (parent: string, path: string) => void
   readonly onOpen: (path: string) => void
+  /** Open the save menu for one row, anchored to the row that was pressed. */
+  readonly onMenu: (anchor: HTMLElement, path: string, kind: DownloadKind) => void
   readonly t: TranslateNS<'sidebarFiles'>
+}
+
+/** The row a save menu belongs to, and what it would save. */
+interface RowMenu {
+  /** Absolute path of the entry to save. */
+  readonly path: string
+  /** Whether the entry is a file or a directory. */
+  readonly kind: DownloadKind
 }
 
 /** One entry's row, and its children when it is an expanded directory. */
@@ -83,7 +98,19 @@ function Entry({ parent, entry, tree }: { parent: string; entry: WorkspaceDirect
   if (entry.type === 'directory') {
     const expanded = tree.state.expanded.includes(path)
     return (
-      <li className={css.item} data-files-entry="directory" data-files-path={path}>
+      <li
+        className={css.item}
+        data-files-entry="directory"
+        data-files-path={path}
+        // The native menu is replaced rather than joined, and the press stops
+        // here: an expanded directory's row holds its children's rows, so a
+        // bubbling press would open the menu for the ancestor instead.
+        onContextMenu={(event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          tree.onMenu(event.currentTarget, path, 'directory')
+        }}
+      >
         <button type="button" className={css.row} aria-expanded={expanded} onClick={() => { tree.onToggle(parent, path) }}>
           {expanded ? <IconFolderOpenRegular className={css.icon} /> : <IconFolderCloseRegular className={css.icon} />}
           <span className={css.name}>{entry.name}</span>
@@ -94,7 +121,16 @@ function Entry({ parent, entry, tree }: { parent: string; entry: WorkspaceDirect
   }
   if (entry.type === 'file') {
     return (
-      <li className={css.item} data-files-entry="file" data-files-path={path}>
+      <li
+        className={css.item}
+        data-files-entry="file"
+        data-files-path={path}
+        onContextMenu={(event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          tree.onMenu(event.currentTarget, path, 'file')
+        }}
+      >
         <button type="button" className={css.row} onClick={() => { tree.onOpen(path) }}>
           <FileTypeIcon kind={classifyFileType(entry.name)} size={16} className={css.fileIcon} />
           <span className={css.name}>{entry.name}</span>
@@ -139,7 +175,7 @@ function Level({ path, tree }: { path: string; tree: TreeContext }): ReactNode {
 /** The file tree's body: the workspace root and whatever the reader has opened under it. */
 export function FilesBody({
   useTabInfo, sessionId, useSessions, useStore, actions,
-  start, refresh, setAutoRefresh, toggle, t, renderSlot,
+  start, refresh, setAutoRefresh, toggle, download, t, renderSlot,
 }: FilesBodyProps): ReactNode {
   const { tab } = useTabInfo()
   useEffect(() => tab.actions.bindCommands({ refresh: () => { refresh(tab.id) } }), [tab.actions, tab.id, refresh])
@@ -171,6 +207,14 @@ export function FilesBody({
     if (state !== undefined || cwd === undefined || signal.aborted) return
     start(tab.id, cwd, signal)
   }, [state, cwd, tab.id, signal, start])
+  // One save menu at a time, anchored to the row that was pressed. The rect is
+  // read through a ref by a stable callback: the portaled list re-measures its
+  // anchor every frame while it is open, and a new function each render would
+  // restart that tracking whenever anything else in the tree changes.
+  const [rowMenu, setRowMenu] = useState<RowMenu | undefined>(undefined)
+  const rowAnchorRef = useRef<HTMLElement | null>(null)
+  /* v8 ignore next -- the list mounts only from a press, and the press sets this ref first. */
+  const rowAnchorRect = useCallback((): DOMRect | null => rowAnchorRef.current?.getBoundingClientRect() ?? null, [])
 
   if (cwd === undefined) {
     return (
@@ -185,6 +229,10 @@ export function FilesBody({
     onToggle: (parent, path) => { toggle(tab.id, parent, path, state.expanded, signal) },
     // Every row is under the tree's root, so its address is session-relative.
     onOpen: (path) => { tabActions.openResource(fileAddressFor(sessionId, state.root, path)) },
+    onMenu: (anchor, path, kind) => {
+      rowAnchorRef.current = anchor
+      setRowMenu({ path, kind })
+    },
     t,
   }
   const reload = (): void => {
@@ -226,6 +274,29 @@ export function FilesBody({
       >
         <ul className={css.level}><Level path={state.root} tree={tree} /></ul>
       </div>
+      {/* Mounted only while a row is pressed, and portaled so the tree's own
+          scroll box cannot clip the list. The list holds one row, so the press
+          that mounted it names the entry this hand saves. */}
+      {rowMenu !== undefined && (
+        <Menu
+          open
+          anchor={null}
+          portal
+          compact
+          autoFocus
+          getAnchorRect={rowAnchorRect}
+          items={[{
+            id: 'download',
+            label: t(rowMenu.kind === 'directory' ? 'menu.downloadArchive' : 'menu.download'),
+            icon: <IconDownloadOutlineRegular />,
+          }]}
+          onSelect={() => {
+            download(rowMenu.path, rowMenu.kind)
+            setRowMenu(undefined)
+          }}
+          onClose={() => { setRowMenu(undefined) }}
+        />
+      )}
     </div>
   )
 }

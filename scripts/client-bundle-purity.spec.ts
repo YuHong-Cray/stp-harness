@@ -154,6 +154,11 @@ describe('client bundle purity gate', () => {
     expect(() => resolveId('@deepseek-ai/dsh-spill-policy/notice/internal')).toThrow(/purity/)
   })
 
+  it('admits only the workspace download route constants, not the file service', () => {
+    expect(resolveId('@deepseek-ai/dsh-api-workspace-files/routes')).toBeNull()
+    expect(() => resolveId('@deepseek-ai/dsh-api-workspace-files/routes/internal')).toThrow(/purity/)
+  })
+
   it('lets exact generated Remote contributions inline without admitting their package implementation', () => {
     expect(resolveId('@deepseek-ai/dsh-goal/remote')).toBeNull()
     expect(() => resolveId('@deepseek-ai/dsh-goal')).toThrow(/purity/)

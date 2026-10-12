@@ -1,5 +1,5 @@
 ---
-description: "面向 Web GUI 的工作区文件服务：有界文件读取、按目标监听文件系统变化，以及 Session 工作区根内的目录列举。"
+description: "面向 Web GUI 的工作区文件服务：有界文件读取、按目标监听文件系统变化，以及 Session 工作区根内的目录列举与整文件下载。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-使用本包可从 Web Client 预览 Session 文件系统允许读取的文件。它按页读取 UTF-8 文本、按有界窗口或完整文件读取原始字节、从基文件目录解析关联文件，并报告文件元数据。可以跟随一个文件或一个目录直接子项的变化。文件读取和监听可以指向工作区外路径；目录列举和监听仍限定于工作区。本服务不提供修改操作。
+使用本包可从 Web Client 预览 Session 文件系统允许读取的文件。它按页读取 UTF-8 文本、按有界窗口或完整文件读取原始字节、从基文件目录解析关联文件，并报告文件元数据。可以跟随一个文件或一个目录直接子项的变化。文件读取和监听可以指向工作区外路径；目录列举和监听仍限定于工作区。一条 HTTP 路由保存整个文件，或把目录保存为 ZIP 归档；该路由始终留在工作区根内。本服务不提供修改操作。
 
 ## 目录
 
@@ -57,6 +57,12 @@ kind: "package-reference"
 
 `changes` 是 `stream` 模式的 Remote，只接受目标路径。Host 从 `stat` 取得实际目标类型；只要当前类型是目录，就要求位于工作区内，目标类型变化后也执行该检查。一代流先注册观察队列、解析目标并建立 `fs.watch`，然后产出 `{ kind: 'ready' }`。随后产出 `{ kind: 'change', change }`，其中 `change` 为当前 stat 元数据 `{ absolutePath, version }` 或 `{ absolutePath, absent: true }`。本地提供方使用 Chokidar，目录仅监听直接子项。匹配目标的 `fs/observed` 也触发失效。流在初始化期间排队变化。取消会独立于消费方拉取帧的进度关闭 watcher，流或插件拆除等待关闭完成。父目录保持存在时，缺失文件仍可监听同一路径的重建。
 
+### 整文件下载
+
+`/api/workspace.download` 上的 `GET` 与 `HEAD` 回应浏览器对单个条目的保存：`?sessionId=<id>&path=<绝对路径或工作区相对路径>`。路径作为查询参数传递，因此含分隔符、`#` 或 `%` 的名字会完整到达。该路由仅在 Connection 在场时由插件注册；其绝对形式以 `WORKSPACE_DOWNLOAD_PATH` 从浏览器安全的 `./routes` 导出，与 Client 放进锚点的文档相对形式 `WORKSPACE_DOWNLOAD_ROUTE` 并列。
+
+与文件读取方法不同，这条出口在两个方向上都受 Session 工作区根约束：解析后的目标必须位于根内，归档遍历访问的每个条目也必须如此，因此指向外部的符号链接作为直接目标会被拒绝、在目录内会被跳过。文件以其原始字节应答，类型为 `application/octet-stream`，附件头以其 basename 命名，并按 256 KiB 区段读取，使大文件不会整体驻留 Host 内存。目录应答一个流式 ZIP：条目按深度优先收集，并在读取时压缩；`HEAD` 返回相同头部但没有正文，也不读取任何内容。状态码是 HTTP 而非 Remote 代码：缺少参数为 `400`，Session 未知或条目缺失为 `404`，路径在根之外为 `403`，超出配置上限为 `413`，既非文件也非目录的条目为 `415`，不带映射代码的文件系统失败为 `500`。调用方取消会同时结束读取与遍历。
+
 ### 配置
 
 | 字段 | 默认值 | 含义 |
@@ -65,6 +71,8 @@ kind: "package-reference"
 | `maxFileBytes` | `33554432`（32 MiB） | `readBytes` 未传 `range` 时的完整文件字节上限（含）；更大文件以 `too-large` 失败 |
 | `maxLines` | `5000` | 页大小的缺省值与上限（行）；更大的 `limit` 被拒绝 |
 | `maxEntries` | `2000` | 返回目录条目数上限；其余丢弃并报告截断 |
+| `maxDownloadBytes` | `536870912`（512 MiB） | 单次下载的字节上限（含）：单文件大小，或归档各条目大小之和；更大以 `413` 失败 |
+| `maxArchiveEntries` | `20000` | 单次归档收集的文件数上限；超过即 `413` 失败且不产出归档 |
 
 生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-api-workspace-files)是每个可接受字段及其 JSDoc 的完备来源。
 
@@ -102,6 +110,9 @@ kind: "package-reference"
 |---|---|
 | [`src/index.ts`](src/index.ts) | `WorkspaceFiles`：`workspaceFiles` 服务与 Remote 命名空间、`Config`、四道关、切页器、`read`、`readBytes`、`stat`、`list` |
 | [`src/changes.ts`](src/changes.ts) | `WorkspaceChangeFeed`：目标监听、匹配的 `fs/observed` 通知与每代流各自的队列 |
+| [`src/download.ts`](src/download.ts) | `workspaceDownloadResponse` 与 `registerWorkspaceDownload`：整文件出口、流式 ZIP 及其上限 |
+| [`src/routes.ts`](src/routes.ts) | `WORKSPACE_DOWNLOAD_PATH` 与文档相对的 `WORKSPACE_DOWNLOAD_ROUTE`，以 `./routes` 发布给 Client 包 |
+| [`src/scope.ts`](src/scope.ts) | `resolveWorkspaceFileScope`：先 live Session header，再持久层 `stat`，最后 sandbox 根 |
 | [`src/types.ts`](src/types.ts) | 线路类型与 `RemoteErrorDetailsMap` 错误码，以 `./types` 发布给 Client 包 |
 | [`src/client/index.ts`](src/client/index.ts)、[`provider.ts`](src/client/provider.ts)、[`change-feed.ts`](src/client/change-feed.ts) | 浏览器插件、文件元数据与按目标建立的变更流 |
 | [`src/client/types.ts`](src/client/types.ts)、[`remote.ts`](src/client/remote.ts) | 资源值、参数、Client 错误码与生成的 Remote 类型 |
@@ -140,6 +151,8 @@ Typert 生成 `./typert` 与 `./remote` 暴露的 Host 与 Client Remote 产物�
 - **提供方监听支持**——包括 SSH 在内的不支持后端报告 `watch-unsupported`；普通读取与手动刷新仍可用，不轮询外部变化。
 - **Linux 父目录重建**——父目录删除并重建后的自动监听恢复仍延期，见 [fs-local](../../fs/fs-local/README.zh.md)。
 - **仅目录受限**——目录列举与监听限定在 Session 工作区内；文件读取与监听沿用文件系统后端的读取权限。
+- **下载受工作区约束**——与 `read`、`readBytes`、`stat` 不同，下载路由拒绝工作区根之外的任何路径，并跳过归档内指向外部的链接，因此工作区外可预览的文件无法经它保存。
+- **归档是快照**——条目随遍历逐项列举并读取，并发写入可能被包含也可能不被包含，归档不携带版本。
 - **没有总行数**——页只报告 `eof`，不报告后面还有多少行；需要总数的消费方要翻到末尾或按 `bytes` 估算。
 - **超长单行没有页**——超过 `maxBytes` 的单行在包含它的每个窗口都以 `too-large` 失败，因为页按行而非按字节切。
 - **读取不具备事务性**——结果元数据来自内容读取之前的 stat；并发写入可能使报告版本与返回内容不一致。

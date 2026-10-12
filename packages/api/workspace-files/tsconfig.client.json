@@ -11,6 +11,7 @@
     "src/client/provider.ts",
     "src/client/remote.ts",
     "src/client/types.ts",
+    "src/routes.ts",
     "src/types.ts"
   ],
   "references": [

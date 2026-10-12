@@ -22,6 +22,10 @@
       "types": "./lib/types/types.d.ts",
       "default": "./lib/types/types.js"
     },
+    "./routes": {
+      "types": "./lib/types/routes.d.ts",
+      "default": "./lib/types/routes.js"
+    },
     "./client": {
       "types": "./lib/types/client/index.d.ts",
       "default": "./lib/client.js"
@@ -55,6 +59,7 @@
     "@deepseek-ai/dsh-deque": "workspace:*",
     "@deepseek-ai/dsh-typert-protocol": "workspace:*",
     "@deepseek-ai/schemastery": "workspace:~",
+    "fflate": "^0.8.2",
     "zod": "^4.4.3"
   },
   "peerDependencies": {

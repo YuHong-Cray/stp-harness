@@ -10,6 +10,8 @@ const CAPS = {
   maxFileBytes: 1024,
   maxLines: 100,
   maxEntries: 100,
+  maxDownloadBytes: 1024,
+  maxArchiveEntries: 10,
 }
 
 function header(id: SessionId, cwd?: string): SessionHeader {
