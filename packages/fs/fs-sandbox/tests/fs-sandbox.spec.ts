@@ -86,6 +86,13 @@ describe('read-only', () => {
     await writeFile(path, 'hello')
     expect(await fs.readText(await target(path))).toBe('hello')
   })
+
+  it('denies writeBytes, leaving no file on disk', async () => {
+    const path = join(workspace, 'denied.bin')
+    await expect(fs.writeBytes(await target(path), Uint8Array.from([0x01])))
+      .rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+    expect(existsSync(path)).toBe(false)
+  })
 })
 
 describe('workspace-write containment', () => {
@@ -142,6 +149,20 @@ describe('workspace-write containment', () => {
     await expect(fs.editText(await target(path), { oldString: 'original', newString: 'x', replaceAll: false }))
       .rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
     expect(await readFile(path, 'utf8')).toBe('original')
+  })
+
+  it('a writeBytes under the workspace lands', async () => {
+    const path = join(workspace, 'nested', 'ok.bin')
+    const outcome = await fs.writeBytes(await target(path), Uint8Array.from([0xde, 0xad]))
+    expect(outcome.operation).toBe('create')
+    expect(await readFile(path)).toEqual(Buffer.from([0xde, 0xad]))
+  })
+
+  it('a writeBytes to an absolute path outside the workspace is denied, no file created', async () => {
+    const path = join(outside, 'escape.bin')
+    await expect(fs.writeBytes(await target(path), Uint8Array.from([0x01])))
+      .rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+    expect(existsSync(path)).toBe(false)
   })
 
   it('an edit inside the workspace lands', async () => {

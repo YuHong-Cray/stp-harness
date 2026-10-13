@@ -654,6 +654,57 @@ describe('writeText', () => {
   })
 })
 
+describe('writeBytes', () => {
+  it('creates a new file and reports create with the byte count', async () => {
+    const target = await fs.resolve('blob.bin')
+    const outcome = await fs.writeBytes(target, Uint8Array.from([0xff, 0x00, 0x80]))
+    expect(outcome.operation).toBe('create')
+    expect(outcome.bytes).toBe(3)
+    expect(await readFile(join(dir, 'blob.bin'))).toEqual(Buffer.from([0xff, 0x00, 0x80]))
+  })
+
+  it('writes a byte view verbatim, never via UTF-8 encoding', async () => {
+    const payload = Uint8Array.from([0xc3, 0x28, 0x80, 0x00])
+    const target = await fs.resolve('raw.bin')
+    await fs.writeBytes(target, payload)
+    expect(await readFile(join(dir, 'raw.bin'))).toEqual(Buffer.from(payload))
+  })
+
+  it('overwrites an existing file and reports update', async () => {
+    await writeFile(join(dir, 'a.bin'), Buffer.from([0x01]))
+    const target = await fs.resolve('a.bin')
+    const outcome = await fs.writeBytes(target, Uint8Array.from([0x02, 0x03]))
+    expect(outcome.operation).toBe('update')
+    expect(outcome.bytes).toBe(2)
+    expect(await readFile(join(dir, 'a.bin'))).toEqual(Buffer.from([0x02, 0x03]))
+  })
+
+  it('createIfAbsent creates a new file and rejects an existing one', async () => {
+    const target = await fs.resolve('new.bin')
+    const outcome = await fs.writeBytes(target, Uint8Array.from([0x01]), { kind: 'createIfAbsent' })
+    expect(outcome.operation).toBe('create')
+    await expect(fs.writeBytes(target, Uint8Array.from([0x02]), { kind: 'createIfAbsent' }))
+      .rejects.toMatchObject({ code: 'FS_NOT_OBSERVED' })
+  })
+
+  it('replaceIfVersion replaces when matching and rejects a stale version', async () => {
+    await writeFile(join(dir, 'a.bin'), Buffer.from([0x01]))
+    const target = await fs.resolve('a.bin')
+    const version = await versionOf(target)
+    const outcome = await fs.writeBytes(target, Uint8Array.from([0x02]), { kind: 'replaceIfVersion', version })
+    expect(outcome.operation).toBe('update')
+    await writeFile(join(dir, 'a.bin'), Buffer.from([0x03]))
+    await expect(fs.writeBytes(target, Uint8Array.from([0x04]), { kind: 'replaceIfVersion', version }))
+      .rejects.toMatchObject({ code: 'FS_STALE_VERSION' })
+  })
+
+  it('rejects writing onto a directory', async () => {
+    const target = await fs.resolve('.')
+    await expect(fs.writeBytes(target, Uint8Array.from([0x01])))
+      .rejects.toMatchObject({ code: 'FS_NOT_REGULAR_FILE' })
+  })
+})
+
 describe('editText', () => {
   it('applies a literal edit at the matching version', async () => {
     await writeFile(join(dir, 'a.txt'), 'hello world')

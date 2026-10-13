@@ -1,10 +1,11 @@
 /** Directory subscriptions and read settlements through the face's real store actions. */
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
+import { bytesToBase64 } from '@deepseek-ai/dsh-util-crypto'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { WorkspaceDirectoryListing } from '@deepseek-ai/dsh-api-workspace-files/types'
-import { childPath, createList, filesFace } from '../src/client/face.ts'
-import type { WorkspaceFilesListRemote } from '../src/client/face.ts'
+import type { WorkspaceDirectoryListing, WorkspaceFileStat } from '@deepseek-ai/dsh-api-workspace-files/types'
+import { childPath, createList, createSave, filesFace } from '../src/client/face.ts'
+import type { WorkspaceFilesListRemote, WorkspaceFilesSaveRemote } from '../src/client/face.ts'
 import { createFilesStore } from '../src/client/store.ts'
 import type { DirLevel } from '../src/client/store.ts'
 import { DirectoryNode } from '../src/client/directory-node.ts'
@@ -20,7 +21,7 @@ const LEVEL: DirLevel = { entries: [{ name: 'src', type: 'directory' }], truncat
 function mount() {
   const instance = createFilesStore().create()
   const script = scriptedList()
-  const face = filesFace(script.list, script.watch)(SESSION, instance.actions)
+  const face = filesFace(script.list, script.watch, vi.fn())(SESSION, instance.actions)
   const controller = new AbortController()
   onTestFinished(async () => {
     controller.abort()
@@ -301,6 +302,27 @@ describe('createList', () => {
     const list = vi.fn<WorkspaceFilesListRemote['workspaceFiles']['list']>()
       .mockResolvedValue({ ok: false, error })
     const result = await createList({ workspaceFiles: { list } })(SESSION, `${ROOT}/x`, new AbortController().signal)
+    expect(result).toEqual({ ok: false, error })
+  })
+})
+
+describe('createSave', () => {
+  it('base64-encodes the bytes and passes the session, path, and signal through', async () => {
+    const stat: WorkspaceFileStat = { absolutePath: `${ROOT}/a.bin`, version: 'v1', bytes: 3 }
+    const save = vi.fn<WorkspaceFilesSaveRemote['workspaceFiles']['save']>()
+      .mockResolvedValue({ ok: true, value: stat })
+    const signal = new AbortController().signal
+    const data = Uint8Array.from([0x01, 0x02, 0x03])
+    const result = await createSave({ workspaceFiles: { save } })(SESSION, `${ROOT}/a.bin`, data, signal)
+    expect(save).toHaveBeenCalledWith(SESSION, `${ROOT}/a.bin`, { data: bytesToBase64(data) }, signal)
+    expect(result).toEqual({ ok: true, value: stat })
+  })
+
+  it('returns a failure as the endpoint reported it', async () => {
+    const error = new RemoteError('workspace-file/outside-workspace', 'outside', { path: 'x' })
+    const save = vi.fn<WorkspaceFilesSaveRemote['workspaceFiles']['save']>()
+      .mockResolvedValue({ ok: false, error })
+    const result = await createSave({ workspaceFiles: { save } })(SESSION, `${ROOT}/x`, Uint8Array.from([0x01]), new AbortController().signal)
     expect(result).toEqual({ ok: false, error })
   })
 })

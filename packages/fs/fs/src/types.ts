@@ -143,6 +143,16 @@ export interface FsWriteOutcome {
   after: string
 }
 
+/** Outcome of a full-file binary write. */
+export interface FsBytesWriteOutcome {
+  /** Whether the write created a new file or replaced an existing one. */
+  operation: 'create' | 'update'
+  /** Opaque version of the file after the write. */
+  version: FsVersion
+  /** Number of bytes written. */
+  bytes: number
+}
+
 /** A literal-replacement edit request. */
 export interface FsEditRequest {
   /** Literal non-empty text to replace. Must match exactly (after line-ending normalization). */

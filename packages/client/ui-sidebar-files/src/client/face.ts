@@ -26,8 +26,9 @@ import type { ClientRemote, RemoteResult } from '@deepseek-ai/dsh-api-remotes/cl
 import type { BoundActions } from '@deepseek-ai/dsh-client-store'
 import type { TabId } from '@deepseek-ai/dsh-client-ui-dockkit'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { bytesToBase64 } from '@deepseek-ai/dsh-util-crypto'
 import type { DirLevel, createFilesStore } from './store.ts'
-import type { WorkspaceFileWatchFrame } from '@deepseek-ai/dsh-api-workspace-files/types'
+import type { WorkspaceFileStat, WorkspaceFileWatchFrame } from '@deepseek-ai/dsh-api-workspace-files/types'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { DirectoryNode } from './directory-node.ts'
 import { downloadHref, downloadName, startDownload } from './download.ts'
@@ -68,6 +69,39 @@ export function createWatch(remote: ClientRemote): WatchWorkspaceDirectory {
       signal.removeEventListener('abort', abort)
       await stream.dispose()
     }
+  }
+}
+
+/**
+ * Store raw bytes as one file in a Session's workspace.
+ * @param sessionId - Session owning the workspace.
+ * @param path - target file path, absolute or workspace-relative.
+ * @param data - the file's exact bytes.
+ * @param signal - caller cancellation.
+ * @returns the written file's stat, or a business error.
+ */
+export type SaveWorkspaceFile = (
+  sessionId: SessionId,
+  path: string,
+  data: Uint8Array,
+  signal: AbortSignal,
+) => Promise<RemoteResult<WorkspaceFileStat>>
+
+/** The slice of the Client Remote face this package calls for a workspace write. */
+export type WorkspaceFilesSaveRemote = {
+  readonly workspaceFiles: Pick<ClientRemote['workspaceFiles'], 'save'>
+}
+
+/**
+ * Bind the workspace write to one Remote face, keeping only what the tree uses.
+ * @param remote - the Client Remote face carrying the `workspaceFiles` namespace.
+ * @returns the write the tree's face performs.
+ */
+export function createSave(remote: WorkspaceFilesSaveRemote): SaveWorkspaceFile {
+  return async (sessionId, path, data, signal) => {
+    const result = await remote.workspaceFiles.save(sessionId, path, { data: bytesToBase64(data) }, signal)
+    if (!result.ok) return result
+    return result
   }
 }
 
@@ -157,17 +191,31 @@ export interface FilesInjected {
    * @param kind - whether the entry is a file or a directory.
    */
   readonly download: (path: string, kind: DownloadKind) => void
+  /**
+   * Store raw bytes as one file in the Session's workspace root.
+   *
+   * The bytes leave the browser, the Host writes them into the workspace, and
+   * the listing is refreshed by the caller. The result carries a failure rather
+   * than rejecting.
+   * @param path - absolute workspace file path, as the tree forms it.
+   * @param data - the file's exact bytes.
+   * @param signal - caller cancellation for the active write.
+   * @returns the written file's stat, or a business error.
+   */
+  readonly upload: (path: string, data: Uint8Array, signal: AbortSignal) => Promise<RemoteResult<WorkspaceFileStat>>
 }
 
 /**
- * Bind the tree's face to one directory listing.
+ * Bind the tree's face to one directory listing and one workspace write.
  * @param list - the bound `workspaceFiles.list` call.
  * @param watch - target-scoped directory observation.
+ * @param save - the bound `workspaceFiles.save` call.
  * @returns the Slot `inject` factory: session and bound actions in, face out.
  */
 export function filesFace(
   list: ListWorkspaceDirectory,
   watch: WatchWorkspaceDirectory,
+  save: SaveWorkspaceFile,
 ): (sessionId: SessionId, actions: BoundActions<ReturnType<typeof createFilesStore>>) => FilesInjected {
   return (
     sessionId: SessionId,
@@ -233,6 +281,7 @@ export function filesFace(
         actions.toggled(tabId, path)
       },
       download: (path, kind) => { startDownload(downloadHref(sessionId, path), downloadName(path, kind)) },
+      upload: (path, data, signal) => save(sessionId, path, data, signal),
     }
   }
 }

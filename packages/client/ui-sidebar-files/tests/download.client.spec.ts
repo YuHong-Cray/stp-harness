@@ -60,7 +60,7 @@ describe('startDownload', () => {
 
   it('is what the face hands the tree, so a saved entry names its session', () => {
     const pressed = pressRecorder()
-    const face = filesFace(vi.fn(), vi.fn())(SESSION, {} as never)
+    const face = filesFace(vi.fn(), vi.fn(), vi.fn())(SESSION, {} as never)
     face.download(`${ROOT}/src`, 'directory')
     expect(pressed).toHaveLength(1)
     expect(pressed[0]?.getAttribute('href')).toBe('api/workspace.download?sessionId=s-1&path=%2Fwork%2Fapp%2Fsrc')

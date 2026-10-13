@@ -13,7 +13,7 @@
  * actions.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { DragEvent as ReactDragEvent, ReactNode } from 'react'
 import clsx from 'clsx'
 import type { RemoteFailure } from '@deepseek-ai/dsh-api-remotes/client'
 import type {
@@ -72,6 +72,34 @@ export function failureLine(t: TranslateNS<'sidebarFiles'>, failure: RemoteFailu
     // this tree knows nothing useful to add to a transport-level message.
     default: return t('error.unavailable', { message: failure.message })
   }
+}
+
+/**
+ * Members of a drop that are directories. A directory drop yields a `File`
+ * indistinguishable from an empty file, so the entry API is the only source of
+ * that fact; browsers without it report no directories.
+ */
+function droppedDirectories(dataTransfer: DataTransfer, files: readonly File[]): ReadonlySet<File> {
+  const directories = new Set<File>()
+  let fileIndex = 0
+  for (const item of dataTransfer.items) {
+    if (item.kind !== 'file') continue
+    const file = files[fileIndex++]
+    if (typeof item.webkitGetAsEntry !== 'function') continue
+    if (item.webkitGetAsEntry()?.isDirectory !== true) continue
+    if (file !== undefined) directories.add(file)
+  }
+  return directories
+}
+
+/**
+ * The leaf name of one dropped file, sanitized so separators never cross into a
+ * subdirectory and blank / relative-leaf names fall back to a neutral one.
+ */
+function safeName(name: string): string {
+  const leaf = name.replace(/[/\\]/g, '/').split('/').filter(Boolean).pop()?.trim() ?? ''
+  if (leaf === '' || leaf === '.' || leaf === '..') return 'file'
+  return leaf
 }
 
 /** What every level shares: the tab's tree and the three gestures. */
@@ -175,7 +203,7 @@ function Level({ path, tree }: { path: string; tree: TreeContext }): ReactNode {
 /** The file tree's body: the workspace root and whatever the reader has opened under it. */
 export function FilesBody({
   useTabInfo, sessionId, useSessions, useStore, actions,
-  start, refresh, setAutoRefresh, toggle, download, t, renderSlot,
+  start, refresh, setAutoRefresh, toggle, download, upload, t, renderSlot,
 }: FilesBodyProps): ReactNode {
   const { tab } = useTabInfo()
   useEffect(() => tab.actions.bindCommands({ refresh: () => { refresh(tab.id) } }), [tab.actions, tab.id, refresh])
@@ -216,6 +244,73 @@ export function FilesBody({
   /* v8 ignore next -- the list mounts only from a press, and the press sets this ref first. */
   const rowAnchorRect = useCallback((): DOMRect | null => rowAnchorRef.current?.getBoundingClientRect() ?? null, [])
 
+  // A file drag is tracked by wholesale enter/leave so a child entering does not
+  // flicker the drop zone: the depth counter nets the nested enter/leave pairs,
+  // and the zone clears only when the last one leaves.
+  const [dropActive, setDropActive] = useState(false)
+  const dragDepthRef = useRef(0)
+  // How many dropped files the tree is writing right now, and how many failed.
+  const [uploading, setUploading] = useState(0)
+  const [uploadFailures, setUploadFailures] = useState(0)
+
+  // React's synthetic DragEvent always carries a dataTransfer; a file drag is
+  // the only transfer that should arm the drop zone.
+  const fileTransfer = (event: ReactDragEvent): DataTransfer | null => {
+    const dataTransfer = event.dataTransfer
+    if (!dataTransfer.types.includes('Files')) return null
+    return dataTransfer
+  }
+  const onDragEnter = (event: ReactDragEvent): void => {
+    if (fileTransfer(event) === null) return
+    event.preventDefault()
+    dragDepthRef.current += 1
+    setDropActive(true)
+  }
+  const onDragOver = (event: ReactDragEvent): void => {
+    const dataTransfer = fileTransfer(event)
+    if (dataTransfer === null) return
+    event.preventDefault()
+    dataTransfer.dropEffect = 'copy'
+  }
+  const onDragLeave = (event: ReactDragEvent): void => {
+    if (fileTransfer(event) === null) return
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
+    if (dragDepthRef.current === 0) setDropActive(false)
+  }
+  // Write each accepted file into the workspace root, then reload the tree.
+  const uploadFiles = async (files: readonly File[], root: string): Promise<void> => {
+    setUploading(files.length)
+    setUploadFailures(0)
+    let failures = 0
+    for (const file of files) {
+      try {
+        const data = new Uint8Array(await file.arrayBuffer())
+        const result = await upload(childPath(root, safeName(file.name)), data, signal)
+        if (!result.ok) failures += 1
+      } catch {
+        failures += 1
+      }
+    }
+    setUploading(0)
+    setUploadFailures(failures)
+    refresh(tab.id)
+  }
+  // A dropped folder's `File` reports as an empty file, so the tree only
+  // accepts files: a directory drop is refused and left to the user to open.
+  const onDrop = (event: ReactDragEvent): void => {
+    const dataTransfer = fileTransfer(event)
+    if (dataTransfer === null) return
+    event.preventDefault()
+    dragDepthRef.current = 0
+    setDropActive(false)
+    if (state === undefined) return
+    const files = [...dataTransfer.files]
+    const directories = droppedDirectories(dataTransfer, files)
+    const accepted = files.filter(file => !directories.has(file))
+    if (accepted.length === 0) return
+    void uploadFiles(accepted, state.root)
+  }
+
   if (cwd === undefined) {
     return (
       <div className={css.status} data-files-state="no-workspace">
@@ -239,7 +334,16 @@ export function FilesBody({
     refresh(tab.id)
   }
   return (
-    <div className={css.root} data-files-state="tree" data-files-root={state.root}>
+    <div
+      className={css.root}
+      data-files-state="tree"
+      data-files-root={state.root}
+      data-files-drop={dropActive ? 'active' : undefined}
+      onDragEnter={onDragEnter}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
       <div className={css.header}>
         <PathLabel path={state.root} className={css.path} data-files-path />
         <span hidden>
@@ -274,6 +378,18 @@ export function FilesBody({
       >
         <ul className={css.level}><Level path={state.root} tree={tree} /></ul>
       </div>
+      {dropActive && (
+        <div className={css.dropOverlay} data-files-drop-overlay>
+          <span className={css.dropHint}>{t('upload.dropHint')}</span>
+        </div>
+      )}
+      {(uploading > 0 || uploadFailures > 0) && (
+        <div className={css.uploadStatus} data-files-upload-status>
+          {uploading > 0
+            ? t('upload.progress', { count: String(uploading) })
+            : t('upload.failed', { count: String(uploadFailures) })}
+        </div>
+      )}
       {/* Mounted only while a row is pressed, and portaled so the tree's own
           scroll box cannot clip the list. The list holds one row, so the press
           that mounted it names the entry this hand saves. */}

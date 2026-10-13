@@ -38,6 +38,7 @@ import { WorkspaceChangeFeed } from './changes.ts'
 import { registerWorkspaceDownload } from './download.ts'
 import { resolveWorkspaceFileScope } from './scope.ts'
 import type {
+  EncodedWorkspaceFileWrite,
   WorkspaceByteRange,
   WorkspaceByteReadOptions,
   WorkspaceDirectoryEntry,
@@ -339,6 +340,43 @@ export class WorkspaceFiles extends TypertRemoteService {
       path: workspacePathOf(this.ctx.fs.fileUrl(root), this.ctx.fs.fileUrl(target)),
       entries: children.slice(0, this.config.maxEntries).map(directoryEntry),
       truncated: children.length > this.config.maxEntries,
+    }
+  }
+
+  /**
+   * Store raw bytes as one file inside the Session's workspace, confined to
+   * the workspace root and written under `workspace-write` so a file dropped
+   * into the user's own workspace is accepted without widening beyond it.
+   * @param workspaceFileScope - header-derived workspace root for the Session identity on the wire.
+   * @param path - workspace path of the file to create or replace, absolute or relative to the workspace root.
+   * @param request - canonical base64 bytes to store.
+   * @param signal - caller cancellation.
+   * @returns the written file's identity, version, and byte size.
+   */
+  @Remote
+  async save(
+    workspaceFileScope: WorkspaceFileScope,
+    path: string,
+    request: EncodedWorkspaceFileWrite,
+    signal: AbortSignal,
+  ): Promise<WorkspaceFileStat> {
+    if (path.length === 0) throw new RemoteError('gateway/bad-request', 'path is required', {})
+    const { workspaceRoot, sessionId } = workspaceFileScope
+    const root = await this.ctx.fs.resolve(workspaceRoot, { signal })
+    const target = await this.ctx.fs.resolve(path, { cwd: workspaceRoot, signal })
+    if (!this.ctx.fs.contains(root, target)) {
+      throw new RemoteError('workspace-file/outside-workspace', `"${path}" is outside the workspace`, { path })
+    }
+    const bytes = Buffer.from(request.data, 'base64')
+    const outcome = await this.ctx.fs.writeBytes(target, bytes, undefined, signal, {
+      mode: 'workspace-write',
+      workspaceRoot,
+      sessionId,
+    })
+    return {
+      absolutePath: this.ctx.fs.processPath(target),
+      version: outcome.version,
+      bytes: outcome.bytes,
     }
   }
 

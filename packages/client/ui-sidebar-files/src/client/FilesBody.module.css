@@ -2,6 +2,7 @@
    that height outright: the header row stays put and the levels below are the
    one scroller. */
 .root {
+  position: relative;
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
@@ -175,4 +176,34 @@
    on the text's line and spaces it. */
 .titleIcon {
   flex: none;
+}
+
+/* A file drag over the tree dims the pane and floats a hint over the body, so
+   it reads as the drop target the release will write into. */
+.dropOverlay {
+  position: absolute;
+  inset: 38px 2px 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  background: var(--dsw-alias-overlay-bg, rgba(0, 0, 0, 0.32));
+  border-radius: var(--dsw-radius-lg);
+}
+
+.dropHint {
+  padding: 8px 14px;
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsh-content-font-size-primary, 14px);
+  background: var(--dsw-alias-bg-l1);
+  border-radius: var(--dsw-radius-md);
+}
+
+/* One status line under the tree while a drop's files are written, or after a
+   drop that failed some of them. */
+.uploadStatus {
+  flex: 0 0 auto;
+  padding: 4px 10px 6px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
 }

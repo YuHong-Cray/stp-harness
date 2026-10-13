@@ -161,7 +161,15 @@ async function ensureDurableDirectory(path: string, boundary: string): Promise<v
   let level = target
   while (level !== stop) {
     const parent = dirname(level)
-    await syncDirectory(parent)
+    // A tenant cannot fsync an ancestor it does not own — the shared root-owned
+    // parent above a per-user DSH_HOME (e.g. /srv/dsh-users, mode 711) is one.
+    // That ancestor's durability is its owner's responsibility, so an
+    // inaccessible parent is skipped rather than failing the whole publication.
+    try {
+      await syncDirectory(parent)
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && (error.code === 'EACCES' || error.code === 'EPERM'))) throw error
+    }
     /* v8 ignore next -- filesystem-root guard: callers pass a boundary that is an ancestor of path, so the walk reaches it first. */
     if (parent === level) return
     level = parent

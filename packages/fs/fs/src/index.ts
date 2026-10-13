@@ -22,6 +22,7 @@ import type {
   FsVersion,
   FsWriteIntent,
   FsWriteOutcome,
+  FsBytesWriteOutcome,
 } from './types.ts'
 
 export {
@@ -40,6 +41,7 @@ export type {
   FsTarget,
   FsWriteIntent,
   FsWriteOutcome,
+  FsBytesWriteOutcome,
 } from './types.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -291,6 +293,38 @@ export abstract class FileSystem extends Service {
     signal?: AbortSignal,
     sandboxPolicy?: SandboxExecutionPolicy,
   ): Promise<FsEditOutcome>
+
+  /**
+   * Atomically create or replace raw bytes. `expected` guards intent and
+   * staleness; omission allows unconditional overwrite.
+   *
+   * A provider that cannot write bytes leaves this as the base refusal, like
+   * {@link watch}: a consumer finds the capability absent by the throw rather
+   * than a provider that silently no-ops.
+   * @param target - the resolved target to write.
+   * @param data - the full new file bytes.
+   * @param expected - the write intent guarding the write; omit for unconditional.
+   * @param signal - aborts before atomic publication takes effect.
+   * @param sandboxPolicy - the per-call mode and workspace root this write
+   *   runs under; a sandboxing backend fences the write by it, the bare backend
+   *   ignores it. Omit to leave the backend its own default.
+   * @returns the outcome, including the version the write produced.
+   * @throws when this provider does not support byte writes.
+   */
+  writeBytes(
+    target: FsTarget,
+    data: Uint8Array,
+    expected?: FsWriteIntent,
+    signal?: AbortSignal,
+    sandboxPolicy?: SandboxExecutionPolicy,
+  ): Promise<FsBytesWriteOutcome> {
+    void target
+    void data
+    void expected
+    void sandboxPolicy
+    signal?.throwIfAborted()
+    return Promise.reject(new FsError(`Writing bytes to "${target.displayPath}" is not supported by this provider.`, 'FS_IO_ERROR'))
+  }
 }
 
 export default FileSystem

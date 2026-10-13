@@ -105,6 +105,12 @@ export interface WorkspaceDirectoryEntry {
   readonly size?: number
 }
 
+/** Base64-encoded file bytes accepted by one workspace write. */
+export interface EncodedWorkspaceFileWrite {
+  /** Canonical base64 encoding of the exact file bytes. */
+  readonly data: string
+}
+
 /** Direct children of one workspace directory. */
 export interface WorkspaceDirectoryListing {
   /**
