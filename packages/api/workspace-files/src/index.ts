@@ -1,19 +1,15 @@
 /**
  * Workspace file service: read-only file previews, workspace directory
- * listings, and the filesystem-observation change feed, exposed as
- * `workspaceFiles`.
+ * listings, workspace-wide name and path search, and the
+ * filesystem-observation change feed, exposed as `workspaceFiles`.
  *
  * File reads follow the composed filesystem's read access, including paths
  * outside the workspace. The selected Session header supplies the base for
  * relative paths, with the sandbox policy root as its no-cwd fallback, not a
- * read-containment restriction. Directory listings and change observations
- * remain workspace-scoped. File-kind checks and configured read caps apply to
+ * read-containment restriction. Directory listings, searches, and change
+ * observations remain workspace-scoped; a search reports workspace-relative
+ * paths. File-kind checks and configured read caps apply to
  * every preview; this service exposes no mutations.
- *
- * The one whole-file exit is the download route in `download.ts`, addressed by
- * a browser with a Session id and a path. Unlike the previews it is
- * workspace-confined in both directions, because it answers a click in the
- * workspace tree rather than a path the reader already holds.
  *
  * A page is cut from `streamText`, which decodes and rejects non-UTF-8 as it
  * goes, so the file is read only up to the first character past the page and
@@ -35,16 +31,16 @@ import type {} from '@deepseek-ai/dsh-session-persistence'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { Remote, RemoteError, TypertRemoteService, type TypertLookup } from '@deepseek-ai/dsh-typert-protocol'
 import { WorkspaceChangeFeed } from './changes.ts'
-import { registerWorkspaceDownload } from './download.ts'
-import { resolveWorkspaceFileScope } from './scope.ts'
+import { searchWorkspace, type SearchLimits } from './search.ts'
 import type {
-  EncodedWorkspaceFileWrite,
   WorkspaceByteRange,
   WorkspaceByteReadOptions,
   WorkspaceDirectoryEntry,
   WorkspaceDirectoryListing,
   WorkspaceFileBytes,
   WorkspaceFileRange,
+  WorkspaceFileSearchRequest,
+  WorkspaceFileSearchResult,
   WorkspaceFileStat,
   WorkspaceFileText,
   WorkspaceFileWatchFrame,
@@ -74,7 +70,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   }
 }
 
-/** Deployment caps on one page, one listing, or one download. */
+/** Deployment caps on one page, one listing, or one search. */
 export interface Config {
   /**
    * Inclusive byte cap on one page's text and on one byte window.
@@ -90,17 +86,8 @@ export interface Config {
   readonly maxLines: number
   /** Cap on returned directory entries; the rest is dropped and reported cut. */
   readonly maxEntries: number
-  /**
-   * Inclusive cap on the workspace bytes one download response may carry: a
-   * file's own size, or the uncompressed total of one directory archive.
-   *
-   * A download is streamed, so this bounds what one click puts on the wire
-   * rather than what the Host can hold in memory; it sits above the read caps a
-   * preview answers to for that reason.
-   */
-  readonly maxDownloadBytes: number
-  /** Cap on the files one directory archive may carry; a larger directory is refused, not cut. */
-  readonly maxArchiveEntries: number
+  /** Budgets on one search's matches, listed files, deadline and ripgrep process. */
+  readonly search: SearchLimits
 }
 
 /** One page cut from a decoded text stream. */
@@ -207,15 +194,20 @@ export class WorkspaceFiles extends TypertRemoteService {
     maxFileBytes: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER - 1).default(32 * 1024 * 1024),
     maxLines: z.number().step(1).min(1).default(5000),
     maxEntries: z.number().step(1).min(1).default(2000),
-    maxDownloadBytes: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER - 1).default(512 * 1024 * 1024),
-    maxArchiveEntries: z.number().step(1).min(1).default(20000),
+    search: z.object({
+      maxResults: z.number().step(1).min(1).default(512),
+      maxEntries: z.number().step(1).min(1).default(100000),
+      graceMs: z.number().step(1).min(1).max(2147483647).default(3000),
+      timeoutMs: z.number().step(1).min(1).max(2147483647).default(30000),
+      stderrMaxBytes: z.number().step(1).min(1).default(65536),
+    }),
   })
 
   private readonly feed: WorkspaceChangeFeed
 
   /**
    * @param ctx - Host context carrying the filesystem and the sandbox policy.
-   * @param config - deployment caps on one page or one listing.
+   * @param config - deployment caps on one page, one listing, or one search.
    */
   constructor(ctx: Context, private readonly config: Config) {
     super(ctx, 'workspaceFiles')
@@ -224,15 +216,21 @@ export class WorkspaceFiles extends TypertRemoteService {
       scope.typert.lookups.register('workspaceFileScope', {
         parameter: 'workspaceFileScope',
         wire: 'workspaceFileScopeId',
+        resource: 'session',
         hostTypeSymbol: '@deepseek-ai/dsh-api-workspace-files#WorkspaceFileScope',
         wireTypeSymbol: '@deepseek-ai/dsh-session/types#SessionId',
-        resolve: sessionId => resolveWorkspaceFileScope(scope, sessionId),
-      })
-    })
-    ctx.inject(['connection', 'fs', 'sandboxPolicy'], (downloadCtx) => {
-      registerWorkspaceDownload(downloadCtx, {
-        maxDownloadBytes: config.maxDownloadBytes,
-        maxArchiveEntries: config.maxArchiveEntries,
+        resolve: async (sessionId) => {
+          const live = scope.sessions.get(sessionId)?.header
+          const stored = live === undefined
+            ? await scope.get('sessionPersistence')?.stat(sessionId)
+            : undefined
+          const header = live ?? stored?.header
+          if (header === undefined) return undefined
+          return {
+            sessionId,
+            workspaceRoot: header.cwd ?? scope.sandboxPolicy.workspaceRoot,
+          }
+        },
       })
     })
   }
@@ -344,40 +342,49 @@ export class WorkspaceFiles extends TypertRemoteService {
   }
 
   /**
-   * Store raw bytes as one file inside the Session's workspace, confined to
-   * the workspace root and written under `workspace-write` so a file dropped
-   * into the user's own workspace is accepted without widening beyond it.
+   * Search files and their inferred ancestor directories with packaged ripgrep.
+   * Native ignore rules apply unless disabled; VCS metadata, symlinks and empty
+   * directories are absent. Within the bounded set of listed files, matches
+   * sort by depth, then workspace-relative path.
    * @param workspaceFileScope - header-derived workspace root for the Session identity on the wire.
-   * @param path - workspace path of the file to create or replace, absolute or relative to the workspace root.
-   * @param request - canonical base64 bytes to store.
-   * @param signal - caller cancellation.
-   * @returns the written file's identity, version, and byte size.
+   * @param request - the query, literal exclusions, and hidden/ignore switches.
+   * @param signal - caller cancellation, forwarded to the subprocess; rejection preserves its reason.
+   * @returns matches capped by search.maxResults; incomplete marks excess rg files or exit 2.
+   * @throws RemoteError `gateway/bad-request`: the query is blank.
+   * @throws RemoteError `workspace-file/not-found`: the workspace root does not exist.
+   * @throws RemoteError `workspace-file/not-directory`: the workspace root is not a directory.
+   * @throws RemoteError `workspace-file/search-failed`: subprocess is missing, rg cannot launch or execute, or the search times out.
    */
   @Remote
-  async save(
+  async search(
     workspaceFileScope: WorkspaceFileScope,
-    path: string,
-    request: EncodedWorkspaceFileWrite,
+    request: WorkspaceFileSearchRequest,
     signal: AbortSignal,
-  ): Promise<WorkspaceFileStat> {
-    if (path.length === 0) throw new RemoteError('gateway/bad-request', 'path is required', {})
-    const { workspaceRoot, sessionId } = workspaceFileScope
+  ): Promise<WorkspaceFileSearchResult> {
+    const query = request.query.trim()
+    if (query.length === 0) throw new RemoteError('gateway/bad-request', 'query must not be blank', {})
+    signal.throwIfAborted()
+    const { workspaceRoot } = workspaceFileScope
     const root = await this.ctx.fs.resolve(workspaceRoot, { signal })
-    const target = await this.ctx.fs.resolve(path, { cwd: workspaceRoot, signal })
-    if (!this.ctx.fs.contains(root, target)) {
-      throw new RemoteError('workspace-file/outside-workspace', `"${path}" is outside the workspace`, { path })
+    const info = await this.ctx.fs.stat(root, signal)
+    if (info === undefined) {
+      throw new RemoteError('workspace-file/not-found', `no entry at "${workspaceRoot}"`, { path: workspaceRoot })
     }
-    const bytes = Buffer.from(request.data, 'base64')
-    const outcome = await this.ctx.fs.writeBytes(target, bytes, undefined, signal, {
-      mode: 'workspace-write',
-      workspaceRoot,
-      sessionId,
-    })
-    return {
-      absolutePath: this.ctx.fs.processPath(target),
-      version: outcome.version,
-      bytes: outcome.bytes,
+    if (info.type !== 'directory') {
+      throw new RemoteError('workspace-file/not-directory', `"${workspaceRoot}" is a ${info.type}`, { path: workspaceRoot, kind: info.type })
     }
+    const subprocess = this.ctx.get('subprocess')
+    if (subprocess === undefined) {
+      throw new RemoteError('workspace-file/search-failed', 'Workspace file search requires a subprocess provider', {})
+    }
+    return searchWorkspace(subprocess, {
+      cwd: this.ctx.fs.processPath(root),
+      query,
+      excludedPaths: request.excludedPaths,
+      includeHidden: request.includeHidden,
+      respectGitignore: request.respectGitignore,
+      ...this.config.search,
+    }, signal)
   }
 
   /**

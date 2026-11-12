@@ -9,9 +9,7 @@
     "src/index.ts",
     "src/types.ts",
     "src/changes.ts",
-    "src/routes.ts",
-    "src/scope.ts",
-    "src/download.ts"
+    "src/search.ts"
   ],
   "references": [
     {
@@ -19,9 +17,6 @@
     },
     {
       "path": "../../../vendor/schemastery"
-    },
-    {
-      "path": "../../client/connection/tsconfig.host.json"
     },
     {
       "path": "../../core/session"
@@ -40,6 +35,12 @@
     },
     {
       "path": "../../util/deque"
+    },
+    {
+      "path": "../../util/ripgrep"
+    },
+    {
+      "path": "../../subprocess/subprocess"
     }
   ]
 }
