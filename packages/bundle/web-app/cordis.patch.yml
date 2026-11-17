@@ -334,6 +334,11 @@
 
     - id: ui-settings-models
       name: '@deepseek-ai/dsh-client-ui-settings-models'
+      config:
+        # Do not auto-open the blocking "Add an API key to get started"
+        # first-run dialog. The Models settings page still lets the user
+        # configure a key manually.
+        credentialOnboarding: false
 
     # Plugin management: the sidebar Plugins page installs, enables, disables,
     # and removes the profile's bundles through the `pluginManager` Remote.
@@ -493,6 +498,17 @@
 
     - id: ui-trajectory
       name: '@deepseek-ai/dsh-client-ui-trajectory'
+
+# stp-harness does not require a DeepSeek login or API key: disable the
+# official DeepSeek model providers (deepseek-official / deepseek-account)
+# by default on the web profile. Self-hosted models run through llm-pi-ai.
+- id: llm-deepseek
+  name: '@deepseek-ai/dsh-llm-deepseek-api-key'
+  disabled: true
+
+- id: llm-deepseek-account
+  name: '@deepseek-ai/dsh-llm-deepseek-account'
+  disabled: true
 
 # ── the agent plane moves behind agent presets ─────────────────────────────
 #
