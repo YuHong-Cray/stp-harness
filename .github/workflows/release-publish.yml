@@ -7,17 +7,6 @@ name: Release publish (dsh)
 
 on:
   workflow_dispatch:
-    inputs:
-      cua_run_id:
-        description: 'CUA helper run ID，留空复用源码逐字节一致的产物，无匹配则构建'
-        type: string
-        required: false
-        default: ''
-      skip-tag-check:
-        description: Skip release tag validation for the selected ref; other publication checks still apply.
-        type: boolean
-        required: false
-        default: false
 
 permissions:
   contents: read
