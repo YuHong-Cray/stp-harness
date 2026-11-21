@@ -149,7 +149,12 @@ function hostSourceFiles(root: string, configPath: string, seen = new Set<string
   const errors = parsed.errors.filter(error => error.code !== 18003)
   if (errors.length > 0) throw new PersistenceSchemaError(errors.map(diagnosticText).join('\n'))
   return [
-    ...parsed.fileNames.filter(file => /^packages\/[^/]+\/[^/]+\/src\//.test(slash(relative(root, file)))),
+    // The schema roots are TypeScript programs. A package may keep an authored
+    // JavaScript half beside its sources (a browser surface, a handler page);
+    // that half declares no persisted type, and a JavaScript root would need
+    // `allowJs`, which these programs do not set.
+    ...parsed.fileNames.filter(file =>
+      /^packages\/[^/]+\/[^/]+\/src\//.test(slash(relative(root, file))) && !/\.(?:c|m)?jsx?$/.test(file)),
     ...(parsed.projectReferences ?? []).flatMap(reference =>
       hostSourceFiles(root, extname(reference.path) === '.json' ? reference.path : resolve(reference.path, 'tsconfig.json'), seen)),
   ]

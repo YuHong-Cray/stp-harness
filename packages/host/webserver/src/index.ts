@@ -442,6 +442,20 @@ export class WebServer extends Service {
    * @param route - kind, path, and the owning handler or resource.
    * @returns the disposer removing the route.
    */
+  /**
+   * The HTTP listener this server bound.
+   * @returns the server; it is bound from activation, so a composed row can gate it.
+   */
+  httpServer(): Server {
+    return this.server
+  }
+
+  /**
+   * Register one response route, which must not repeat an existing path.
+   * @param route - the exact path or prefix, and the handler that owns the response.
+   * @returns the disposer that removes the route.
+   * @throws when another route already owns the path.
+   */
   register(route: WebRoute | WebResourceRoute): () => void {
     const table = route.kind === 'exact' ? this.exact : this.prefixes
     if (table.has(route.path)) {

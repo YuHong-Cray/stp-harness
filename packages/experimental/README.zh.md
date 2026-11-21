@@ -72,6 +72,10 @@ kind: "package-group"
 | [`voice-input-bundle`](voice-input-bundle/README.zh.md) | 默认禁用的可选语音输入组合 | — |
 | [`client-ui-stats`](client-ui-stats/README.zh.md) | Web 端按轮次与步骤展示上下文、耗时、缓存与工具成本 | — |
 | [`auto-review`](auto-review/README.zh.md) | 显式 Web 层，在每个原生或 PTC inner 工具调用前使用同一模型审查 | — |
+| [`lan-access`](lan-access/README.zh.md) | 可选 Web bundle：把 GUI 绑定到本机具体局域网地址，并提供局域网明文 HTTP 源所需的 index 注入 | — |
+| [`login`](login/README.zh.md) | 可选 Web bundle：注册与登录门禁，首次运行自动部署本地账号库，管理员登录无法进行时退回无门禁运行 | — |
+| [`remote-development`](remote-development/README.zh.md) | 可选 Web bundle：把文件、shell 与进程路由到 SSH 主机上的工作区 | — |
+| [`ttot-chat`](ttot-chat/README.zh.md) | 可选 T-to-T 即时通讯 bundle：聊天服务器、Web GUI 入口与一个模型工具 | `ttot` 模型工具 |
 | [`subagent-oar`](subagent-oar/README.zh.md) | 通过 OAR 执行外部编程智能体的独立任务 | `ctx.subagents` |
 | [`tool-subagent-oar`](tool-subagent-oar/README.zh.md) | 为每项委派任务选择配置的外部代理 | `ctx.tools` |
 | [`claude-code-mods`](claude-code-mods/README.zh.md) | 把 Claude Code 模组作为插件运行：钩子链落在 harness 扩展点上，并在提示框上方绘制横幅 | `ctx.claudeCodeMods` |

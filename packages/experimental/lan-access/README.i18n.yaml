@@ -1,0 +1,46 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/experimental/lan-access/README.md
+/:
+  en: 7820608eee26d07a
+  zh: 35f3848fe9a6e907
+/deepseek-ai-dsh-lan-access:
+  en: 55530f74c7b8746f
+  zh: d1b4159ef14bd72c
+/deepseek-ai-dsh-lan-access/summary:
+  en: 9deecb3dd8e46010
+  zh: 0936ebdd9932161a
+/deepseek-ai-dsh-lan-access/table-of-contents:
+  en: 932598c5c28aa937
+  zh: 02196c7bba6b8560
+/deepseek-ai-dsh-lan-access/use-this-package:
+  en: 8a864790f0fcf21c
+  zh: 5de08170f72effc7
+/deepseek-ai-dsh-lan-access/use-this-package/what-you-get:
+  en: 09fde846dc1cc45a
+  zh: 348f9f37e46ca111
+/deepseek-ai-dsh-lan-access/understand-the-implementation:
+  en: 8bd4ae63e5577aeb
+  zh: f1f6bae31673912c
+/deepseek-ai-dsh-lan-access/understand-the-implementation/dev-note:
+  en: 8b41945c0e378148
+  zh: f9f60431f37b6dab
+/deepseek-ai-dsh-lan-access/model-experience:
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/deepseek-ai-dsh-lan-access/model-experience/lan-index-rows:
+  en: 74363ec76d8b7279
+  zh: 69cc129f9892c8e3
+/deepseek-ai-dsh-lan-access/model-experience/lan-index-rows/what-the-model-sees:
+  en: a92db71aacd770f0
+  zh: ae8256c29df35a9f
+/deepseek-ai-dsh-lan-access/model-experience/lan-index-rows/token-effect:
+  en: 25298756189395c3
+  zh: 78b9b11ff996ec7e
+/deepseek-ai-dsh-lan-access/model-experience/lan-index-rows/kv-cache-effect:
+  en: 9fa0e064a6c281d6
+  zh: 0bd515dc27fd7653
+/deepseek-ai-dsh-lan-access/known-limitations-and-deferred-work:
+  en: 3c8f49398f8d2001
+  zh: 02d354ca0c23b3d8

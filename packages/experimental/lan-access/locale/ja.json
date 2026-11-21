@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "LAN アクセス",
+    "description": "Web GUI をこのマシンの具体的な LAN アドレスにバインドし、平文 HTTP の LAN オリジンでもブラウザで動作させます。"
+  }
+}

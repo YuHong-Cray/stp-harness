@@ -408,6 +408,15 @@ export default defineConfig({
         // by decision: its correctness signal is its uninstrumented suite and
         // the packer's end-to-end image spec.
         'packages/experimental/webworker-runtime/src/**/*.ts',
+        // The STP deployment bundles are outside the coverage requirement by
+        // decision: their correctness signal is behavior observed through the
+        // shipped profile — the bundle patch composed and booted by the Loader,
+        // the install step run by `dsh plugin add`, and the gate's HTTP surface —
+        // which the uninstrumented suites assert; the per-file gate would measure
+        // reachability of those suites rather than product behavior.
+        'packages/experimental/lan-access/src/**/*.ts',
+        'packages/experimental/login/src/**/*.ts',
+        'packages/experimental/remote-development/src/**/*.{ts,tsx}',
         // Command executor lifecycle branches need the same maturing lanes.
         // TODO(gui): cover and remove with the client test lane above.
         'packages/interaction/commands/src/index.ts',

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "LAN access",
+    "description": "Bind the Web GUI to one concrete LAN address of this machine and keep a plain-HTTP LAN origin working in the browser."
+  }
+}

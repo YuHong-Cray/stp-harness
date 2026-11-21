@@ -1018,6 +1018,7 @@ export const FOUNDATION_TYPE_NAMES: ReadonlySet<string> = new Set([
   'Request',
   'Response',
   'IncomingMessage',
+  'Server',
   'ServerResponse',
   'ReturnType',
   'Uint8Array',

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Remote-Entwicklung",
+    "description": "Wählen Sie einen Arbeitsbereich auf einem SSH-Host; der Agent arbeitet dort mit denselben Werkzeugen — Dateien, Shell und Prozesse werden an den entfernten Host geleitet."
+  }
+}

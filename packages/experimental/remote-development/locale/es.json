@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Desarrollo remoto",
+    "description": "Elige un espacio de trabajo en un host SSH y deja que el agente trabaje allí con las mismas herramientas: archivos, shell y procesos se enrutan al host remoto."
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Développement distant",
+    "description": "Choisissez un espace de travail sur un hôte SSH et laissez l’agent y travailler avec les mêmes outils : fichiers, shell et processus sont routés vers l’hôte distant."
+  }
+}

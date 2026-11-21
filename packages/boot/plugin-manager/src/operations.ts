@@ -3,13 +3,14 @@ import { once } from 'node:events'
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, open, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { execa } from 'execa'
 import type { EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import {
   assertBundlePlatform, UnsupportedBundlePlatformError, bundlePatchPaths, initProfile, readProfileManifest,
   resolveBundleDir, resolveProfileDir, loadOverlayPatches, composeEntries, readProfileVersionExemptions,
-  evaluatePluginCompatibility, pluginCompatibilityWarning, type ProfileManifest,
+  evaluatePluginCompatibility, pluginCompatibilityWarning, PROFILE_PATCH_FILENAME, type ProfileManifest,
 } from '@deepseek-ai/dsh-app-boot'
 import { PROFILE_TEMPLATES, DEFAULT_PROFILE_BUNDLES } from '@deepseek-ai/dsh-official-bundles'
 import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
@@ -125,6 +126,81 @@ async function reconcile(before: ProfileManifest, dir: string, anchor: string, o
   after.dsh = { ...after.dsh, profile: { ...after.dsh?.profile, bundles } }
   await saveManifest(dir, after)
   return []
+}
+
+/**
+ * The concrete address the profile's own patch names for its webserver row.
+ *
+ * A deployment that replaced the wildcard bind with one interface did that for
+ * the machine it serves. A bundle whose layer states a bind address inherits
+ * that choice, so adding the bundle never moves the GUI to another interface.
+ * @param dir - the profile directory.
+ * @returns the address, or `undefined` when the file or the address is absent or
+ *   a wildcard.
+ */
+function profileBindHost(dir: string): string | undefined {
+  const path = join(dir, PROFILE_PATCH_FILENAME)
+  if (!existsSync(path)) return undefined
+  for (const row of loadOverlayPatches('dsh', path)) {
+    if (row.id !== 'webserver') continue
+    const host = (row.config as { host?: unknown } | undefined)?.host
+    if (typeof host === 'string' && host !== '' && host !== '0.0.0.0' && host !== '::') return host
+  }
+  return undefined
+}
+
+/**
+ * Run the install step of every bundle this operation newly added.
+ *
+ * A bundle's layer is an ordinary patch list; some bundles also ship an
+ * `install` step for a fact a patch cannot resolve — `@deepseek-ai/dsh-lan-access`
+ * states one concrete bind address in the profile's own `cordis.patch.yml` in
+ * place of the wildcard its layer refuses. Running the step here makes
+ * `dsh plugin add` land a profile that boots, without a second manual step.
+ *
+ * The address the profile already names wins over the one this machine would
+ * detect, so an install never moves a running deployment's interface.
+ *
+ * A failure keeps the bundle installed but reports it, because a profile whose
+ * layer cannot mount would otherwise fail at the next start.
+ * @param before - the profile manifest read before the package operation.
+ * @param dir - the profile directory.
+ * @param anchor - the installation manifest used for resolution.
+ * @param options - output sink for the report.
+ * @returns the names of the bundles whose step ran.
+ */
+export async function activateInstalledBundles(
+  before: ProfileManifest,
+  dir: string,
+  anchor: string,
+  options: PackageOperationOptions,
+): Promise<string[]> {
+  const after = readProfileManifest('dsh', dir)
+  const beforeDeps = new Set(Object.keys(before.dependencies ?? {}))
+  const added = Object.keys(after.dependencies ?? {}).filter(name => !beforeDeps.has(name))
+  const activated: string[] = []
+  for (const name of added) {
+    let packageDir: string
+    try {
+      packageDir = resolveBundleDir('dsh', name, anchor, dir)
+    } catch {
+      // A dependency that does not resolve is the reconciliation's diagnosis.
+      continue
+    }
+    const module = await import(pathToFileURL(join(packageDir, 'lib', 'types', 'install.js')).href).catch(() => undefined) as
+      | { install?: unknown }
+      | undefined
+    if (typeof module?.install !== 'function') continue
+    const step = module.install as (profilePatch: string, host?: string) => { address: string; changed: boolean }
+    try {
+      const result = step(join(dir, PROFILE_PATCH_FILENAME), profileBindHost(dir))
+      activated.push(name)
+      options.onOutput?.(`dsh: ${name}: ${result.changed ? 'bound' : 'kept'} ${result.address} in ${join(dir, PROFILE_PATCH_FILENAME)}\n`, 'stdout')
+    } catch (error) {
+      options.onOutput?.(`dsh: warning: ${name} install step failed: ${error instanceof Error ? error.message : String(error)}\n`, 'stderr')
+    }
+  }
+  return activated
 }
 
 /**
@@ -565,6 +641,7 @@ export async function runProfilePnpm(
         append(Buffer.from(diagnostic))
       } else if (options.activateNewBundles !== false) {
         const unsupported = await reconcile(before, dir, context.installAnchor, options)
+        if (unsupported.length === 0) await activateInstalledBundles(before, dir, context.installAnchor, options)
         if (unsupported.length > 0) {
           exitCode = 1
           const diagnostic = `\ndsh: bundle activation rejected: ${unsupported.join('\n')}\ndsh: installed dependencies remain; bundle selection is unchanged. Use a supported Host or remove the unwanted dependencies with 'dsh plugin remove <package>'.\n`

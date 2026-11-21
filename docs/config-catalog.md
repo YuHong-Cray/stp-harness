@@ -1979,6 +1979,23 @@ export interface Config {
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-jobs-local -->
 
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-lan-access -->
+<a id="deepseek-aidsh-lan-access"></a>
+
+## `@deepseek-ai/dsh-lan-access`
+
+- `inject`: `webServer`
+- `source`: [`packages/experimental/lan-access/src/index.ts:39`](../packages/experimental/lan-access/src/index.ts)
+
+```ts config-catalog
+/** This row's Cordis configuration. */
+export interface Config {
+  /** Text appended to the window title, so a LAN tab names its device. */
+  titleSuffix?: string
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-lan-access -->
+
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-llm-deepseek-account -->
 <a id="deepseek-aidsh-llm-deepseek-account"></a>
 
@@ -2398,6 +2415,27 @@ export interface ReplayModelConfig {
 export type Config = Readonly<Record<string, never>>
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-llm-retry -->
+
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-login -->
+<a id="deepseek-aidsh-login"></a>
+
+## `@deepseek-ai/dsh-login`
+
+- `inject`: `webServer` · `credentials`
+- `source`: [`packages/experimental/login/src/index.ts:94`](../packages/experimental/login/src/index.ts)
+
+```ts config-catalog
+/** This row's Cordis configuration. */
+export interface Config {
+  /**
+   * `true` disables the fallback that serves the app without the gate when the
+   * administrator login cannot work. The deployment's `dsh-login.json` may also
+   * set `disableFallback`.
+   */
+  disableFallback?: boolean
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-login -->
 
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-lsp-stdio -->
 <a id="deepseek-aidsh-lsp-stdio"></a>
@@ -2960,6 +2998,73 @@ export interface Config {
 export type Config = LocalConfig
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-pwsh-sandbox -->
+
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-remote-development -->
+<a id="deepseek-aidsh-remote-development"></a>
+
+## `@deepseek-ai/dsh-remote-development`
+
+- `inject`: `systemPrompt` · `sandboxPolicy` · `sandbox` · `agents`
+- `source`: [`packages/experimental/remote-development/src/config.ts:27`](../packages/experimental/remote-development/src/config.ts)
+
+```ts config-catalog
+/** Validated plugin configuration (schemastery applied the defaults). */
+export interface ResolvedConfig {
+  /** Default SSH host for CLI/headless use; empty starts with no machine. */
+  host: string
+  /** Default SSH port. */
+  port: number
+  /** Default SSH login user. */
+  username: string
+  /** Default password, used only when the remote has no key. */
+  password: string
+  /** Explicit private-key path; the plugin never auto-reads `~/.ssh`. */
+  privateKeyPath: string
+  /** Passphrase of the configured private key. */
+  passphrase: string
+  /** Default remote workspace root for CLI/headless use; empty means none. */
+  workspace: string
+  /** Per-command timeout in milliseconds. */
+  commandTimeoutMs: number
+  /** SSH connection establishment timeout in milliseconds. */
+  connectTimeoutMs: number
+  /** Hard ceiling on collected remote command output, in characters. */
+  maxOutputChars: number
+  /** Skip remote file reads larger than this many bytes; 0 removes the cap. */
+  maxFileBytes: number
+  /** Host-key policy: `accept-new`, `verify`, or `off`. */
+  hostKeyMode: string
+  /** Use the OpenSSH agent (`SSH_AUTH_SOCK`) when no password or key is configured. */
+  useAgent: boolean
+  /** Allow keyboard-interactive authentication (OTP/MFA) with the configured password. */
+  keyboardInteractive: boolean
+  /** Jump host or bastion. */
+  proxy: ProxyConfig
+  /** Append executed remote commands to the audit log under the harness home. */
+  auditLog: boolean
+  /** Root holding anchor workspace directories; empty means `$DSH_HOME/remote-workspaces`. */
+  anchorRoot: string
+  /** ripgrep command name on the remote host for the grep and glob tools. */
+  remoteRipgrep: string
+}
+
+/** Jump-host (bastion) connection settings; an empty `host` disables it. */
+export interface ProxyConfig {
+  /** Bastion host name or address. */
+  host: string
+  /** Bastion SSH port. */
+  port: number
+  /** Bastion login user. */
+  username: string
+  /** Bastion password, used only when no key is configured. */
+  password: string
+  /** Explicit bastion private-key path. */
+  privateKeyPath: string
+  /** Passphrase of the bastion key. */
+  passphrase: string
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-remote-development -->
 
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-repeat-tool-reminder -->
 <a id="deepseek-aidsh-repeat-tool-reminder"></a>
@@ -4734,6 +4839,25 @@ export interface Config {
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-tool-workspace-dependencies -->
+
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-ttot-chat -->
+<a id="deepseek-aidsh-ttot-chat"></a>
+
+## `@deepseek-ai/dsh-ttot-chat`
+
+- `source`: [`packages/experimental/ttot-chat/src/index.ts:14`](../packages/experimental/ttot-chat/src/index.ts)
+
+```ts config-catalog
+/** What the `ttot` row reads from its Cordis config. */
+export interface Config {
+  /**
+   * Reserved for deployment values; the chat server's ports come from
+   * `TTOT_HTTP_PORT` and `TTOT_HTTPS_PORT` and its state from `TTOT_APP_DIR`.
+   */
+  readonly reserved?: never
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-ttot-chat -->
 
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-typert-loader -->
 <a id="deepseek-aidsh-typert-loader"></a>

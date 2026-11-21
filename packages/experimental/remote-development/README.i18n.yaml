@@ -1,0 +1,61 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/experimental/remote-development/README.md
+/:
+  en: 68c79ad71ac06691
+  zh: 8c35100b74ff0d2b
+/deepseek-ai-dsh-remote-development:
+  en: cd889984a5f710d6
+  zh: db6b5ec49da28b7d
+/deepseek-ai-dsh-remote-development/summary:
+  en: ffca36d15abdabf5
+  zh: 2c82ba7f0b554cc3
+/deepseek-ai-dsh-remote-development/highlights:
+  en: 22a9e5958e4e4a87
+  zh: d863b0052ecfc108
+/deepseek-ai-dsh-remote-development/table-of-contents:
+  en: 77e94f60debfd0e1
+  zh: c29e1d9b4b963e15
+/deepseek-ai-dsh-remote-development/install:
+  en: 42ba5d1fe718a913
+  zh: 25228979cf9a1ec7
+/deepseek-ai-dsh-remote-development/compatibility:
+  en: 90d6cb112430995c
+  zh: b4b86605384dd67d
+/deepseek-ai-dsh-remote-development/usage:
+  en: ee8580b64c42f2b6
+  zh: ac6b42b18573dcc1
+/deepseek-ai-dsh-remote-development/understand-the-design:
+  en: 32279b36d9e07222
+  zh: 90cfb6121353806c
+/deepseek-ai-dsh-remote-development/configuration:
+  en: 0aa4d6fa8056d63c
+  zh: 8499be5cb86d8790
+/deepseek-ai-dsh-remote-development/dev-note:
+  en: 09234f26c5fa1ef2
+  zh: 0b3c387076d2cd23
+/deepseek-ai-dsh-remote-development/dev-note/dev-note:
+  en: badcaabaafe69107
+  zh: 6c973a1eb7323e24
+/deepseek-ai-dsh-remote-development/dev-note/third-party-code:
+  en: 14d75bb9da911708
+  zh: 0512bc0dfbcdb2de
+/deepseek-ai-dsh-remote-development/model-experience:
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/deepseek-ai-dsh-remote-development/model-experience/routed-workspace-tools:
+  en: 0b9812ad22aed573
+  zh: e621d82bbd198a27
+/deepseek-ai-dsh-remote-development/model-experience/routed-workspace-tools/what-the-model-sees:
+  en: c1bf1a3889968989
+  zh: 3f8fd397a027221b
+/deepseek-ai-dsh-remote-development/model-experience/routed-workspace-tools/token-effect:
+  en: bb73119e3185eeb7
+  zh: 5ab8e50b4c03330e
+/deepseek-ai-dsh-remote-development/model-experience/routed-workspace-tools/kv-cache-effect:
+  en: d3a93f248874ca95
+  zh: c651c6b3e9c4ccab
+/deepseek-ai-dsh-remote-development/known-limitations-and-deferred-work:
+  en: a2df8b745657f0e8
+  zh: 210e88c8f40b045b

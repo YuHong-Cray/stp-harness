@@ -66,10 +66,21 @@ const SAFE_HOST_DEPENDENCY_EXPORTS = {
   // The shipped profile templates are plain data; a consumer reads their bundle names only.
   '@deepseek-ai/dsh-official-bundles': ['PROFILE_TEMPLATES'],
   '@deepseek-ai/dsh-llm': ['callConfigEquals'],
+  // The remote-development routing providers construct these classes and read the
+  // live accessor their config schema resolves; each instance owns its socket
+  // state, and the classes carry no module-scope state of their own.
+  '@deepseek-ai/dsh-bash-sandbox': ['SandboxBashExecutor'],
+  '@deepseek-ai/dsh-pwsh-sandbox': ['SandboxPwshExecutor'],
+  '@deepseek-ai/dsh-fs-sandbox': ['SandboxedFileSystem'],
+  '@deepseek-ai/dsh-subprocess-local': ['LocalSubprocessRuntime'],
+  // Brand constructors return caller-owned opaque tokens; nothing is shared.
+  '@deepseek-ai/dsh-fs': ['FsTargetKey', 'FsVersion'],
+  // The brand constructor returns a caller-owned opaque id; nothing is shared.
   '@deepseek-ai/dsh-session': ['SessionId'],
   '@deepseek-ai/dsh-session-format': ['sessionFormatLogFilename'],
   '@deepseek-ai/dsh-storage-domain': ['defineDomain'],
-  '@deepseek-ai/dsh-timeout': ['MAX_TIMER_DELAY_MS'],
+  // timeoutOf builds a deadline over the caller's signal; no shared state.
+  '@deepseek-ai/dsh-timeout': ['MAX_TIMER_DELAY_MS', 'timeoutOf'],
   // Both operate only on the caller's subprocess service and handle; the module memoizes only the binary path.
   '@deepseek-ai/dsh-util-ripgrep': ['readRipgrepLines', 'spawnRipgrep'],
   '@deepseek-ai/schemastery': ['default'],

@@ -53,6 +53,11 @@ allowBuilds:
   electron-winstaller: false
   # Store-index rewriting only needs msgpackr's portable JavaScript codec.
   msgpackr-extract: false
+  # ssh2 (experimental remote development) reaches its two optional native
+  # accelerators through try/catch and runs the pure-JS path without them; the
+  # build bundles that path, so the accelerators are never installed.
+  ssh2: false
+  cpu-features: false
 
 minimumReleaseAgeExclude:
   # Native Codex and Claude tests qualify this exact release with its local patches.

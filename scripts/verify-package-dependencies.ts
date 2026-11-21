@@ -622,6 +622,10 @@ export function collectHostDependencyExportPolicyViolations(
       if (duplicateSafePackages.has(use.packageName)) continue
       if (policy.safeHostDependencyExports[use.specifier]?.includes(use.exportName) === true) continue
       if (policy.peerRequiredHostExports[use.specifier]?.includes(use.exportName) === true) continue
+      // A package that exports one module through several subpaths states the
+      // classification once, for every subpath.
+      if (policy.safeHostDependencyExports[use.packageName]?.includes(use.exportName) === true) continue
+      if (policy.peerRequiredHostExports[use.packageName]?.includes(use.exportName) === true) continue
       violations.push(
         `${use.sourcePath}:${String(use.line)}:${String(use.column)}: `
         + `${use.specifier}#${use.exportName} is not classified as safe or peer-required — ${use.sourceLine}`,

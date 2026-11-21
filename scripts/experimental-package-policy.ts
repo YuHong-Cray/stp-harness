@@ -26,6 +26,10 @@ export const EXPERIMENTAL_PACKAGE_NAME_EXCEPTIONS: Readonly<Record<string, strin
   'packages/experimental/plugin-recommendations': '@deepseek-ai/dsh-plugin-recommendations',
   'packages/experimental/client-ui-plugin-recommendations': '@deepseek-ai/dsh-client-ui-plugin-recommendations',
   'packages/experimental/personalized-recommendations': '@deepseek-ai/dsh-personalized-recommendations',
+  'packages/experimental/lan-access': '@deepseek-ai/dsh-lan-access',
+  'packages/experimental/login': '@deepseek-ai/dsh-login',
+  'packages/experimental/remote-development': '@deepseek-ai/dsh-remote-development',
+  'packages/experimental/ttot-chat': '@deepseek-ai/dsh-ttot-chat',
 } satisfies Record<`packages/experimental/${string}`, `@deepseek-ai/dsh-${string}`>
 
 /** Legacy npm namespace, allowed only in `LEGACY_PREFIXED_EXPERIMENTAL_PACKAGE_DIRECTORIES`. */

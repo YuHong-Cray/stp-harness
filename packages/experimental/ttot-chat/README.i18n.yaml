@@ -1,0 +1,49 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/experimental/ttot-chat/README.md
+/:
+  en: 5b426d022e704db5
+  zh: 69a7fb90a53d4440
+/deepseek-ai-dsh-ttot-chat:
+  en: 942a90b49e4e973a
+  zh: beac5f2fc283b91d
+/deepseek-ai-dsh-ttot-chat/summary:
+  en: c29e6a2bf3607198
+  zh: cf04cab0d74ec6d9
+/deepseek-ai-dsh-ttot-chat/table-of-contents:
+  en: 932598c5c28aa937
+  zh: 02196c7bba6b8560
+/deepseek-ai-dsh-ttot-chat/use-this-package:
+  en: 6730e1f55bc04a63
+  zh: f7d0652f66fe3322
+/deepseek-ai-dsh-ttot-chat/use-this-package/the-ttot-tool:
+  en: de8919a1a37bb7f2
+  zh: afb5f6f4e1cb1909
+/deepseek-ai-dsh-ttot-chat/understand-the-implementation:
+  en: 9ec09c29ed29c066
+  zh: f29060de888e7e7e
+/deepseek-ai-dsh-ttot-chat/understand-the-implementation/dev-note:
+  en: 0b7fac0999bd0d67
+  zh: 3b0cae486b2d7066
+/deepseek-ai-dsh-ttot-chat/model-experience:
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/deepseek-ai-dsh-ttot-chat/model-experience/the-ttot-chat-tool:
+  en: 7358a617522ce372
+  zh: ce5726d168395fb0
+/deepseek-ai-dsh-ttot-chat/model-experience/the-ttot-chat-tool/what-the-model-sees:
+  en: 0b5b7a1364bb1c74
+  zh: 6c0156894f1fd048
+/deepseek-ai-dsh-ttot-chat/model-experience/the-ttot-chat-tool/what-the-model-sees/description:
+  en: f91c5ebed477dbee
+  zh: b935e93e592ad66c
+/deepseek-ai-dsh-ttot-chat/model-experience/the-ttot-chat-tool/token-effect:
+  en: 26a268e5003541e9
+  zh: 93d3eb6bc568ce52
+/deepseek-ai-dsh-ttot-chat/model-experience/the-ttot-chat-tool/kv-cache-effect:
+  en: 4a6d444534b9bb03
+  zh: 36848ed143c2a51a
+/deepseek-ai-dsh-ttot-chat/known-limitations-and-deferred-work:
+  en: 6e51b16d71ef5ce8
+  zh: 086df31f69c9ff08

@@ -717,6 +717,69 @@ it.each([runPluginCommand, runProfilePnpm])('installs into the supplied applicat
   expect(readProfileManifest('test', namedDir).dsh?.profile?.bundles).toEqual([])
 })
 
+/** Install a bundle whose package ships an `install` step writing one address into the profile patch. */
+function installWithStep(dir: string, name: string, body: string) {
+  install(dir, name)
+  const root = join(dir, 'node_modules', name)
+  mkdirSync(join(root, 'lib', 'types'), { recursive: true })
+  writeFileSync(join(root, 'lib', 'types', 'install.js'), body)
+}
+
+it('runs the install step of a newly added bundle and reports the address it bound', async () => {
+  const { dir, context, pnpm } = fixture()
+  writeFileSync(join(dir, 'cordis.patch.yml'), '- id: webserver\n  config:\n    host: 0.0.0.0\n')
+  pnpm.mutate = (target) => {
+    installWithStep(target, 'lan-bundle', [
+      "import { readFileSync, writeFileSync } from 'node:fs'",
+      'export function install(patchPath, stated) {',
+      "  const text = readFileSync(patchPath, 'utf8').replace('0.0.0.0', stated ?? '10.1.2.3')",
+      '  writeFileSync(patchPath, text)',
+      "  return { address: stated ?? '10.1.2.3', changed: true }",
+      '}',
+    ].join('\n'))
+  }
+  const messages: string[] = []
+  const outcome = await runProfilePnpm({ ...context, profile: 'test' }, ['add', 'lan-bundle'], {
+    execution: 'service', outputBytes: 8192, onOutput: (text) => { messages.push(text) },
+  })
+  expect(outcome.exitCode).toBe(0)
+  expect(readFileSync(join(dir, 'cordis.patch.yml'), 'utf8')).toContain('host: 10.1.2.3')
+  expect(messages.join('')).toContain('lan-bundle: bound 10.1.2.3')
+})
+
+it('keeps the address the profile already names when a bundle states its own bind', async () => {
+  const { dir, context, pnpm } = fixture()
+  writeFileSync(join(dir, 'cordis.patch.yml'), '- id: webserver\n  config:\n    host: 44.1.2.3\n')
+  pnpm.mutate = (target) => {
+    installWithStep(target, 'lan-bundle', [
+      'export function install(patchPath, stated) {',
+      "  if (stated !== '44.1.2.3') throw new Error(`stated ${String(stated)}`)",
+      '  return { address: stated, changed: false }',
+      '}',
+    ].join('\n'))
+  }
+  const messages: string[] = []
+  const outcome = await runProfilePnpm({ ...context, profile: 'test' }, ['add', 'lan-bundle'], {
+    execution: 'service', outputBytes: 8192, onOutput: (text) => { messages.push(text) },
+  })
+  expect(outcome.exitCode).toBe(0)
+  expect(messages.join('')).toContain('lan-bundle: kept 44.1.2.3')
+})
+
+it('keeps a bundle whose install step fails installed and reports the failure', async () => {
+  const { dir, context, pnpm } = fixture()
+  pnpm.mutate = (target) => {
+    installWithStep(target, 'broken-step', "export function install() { throw new Error('no interface') }")
+  }
+  const messages: string[] = []
+  const outcome = await runProfilePnpm({ ...context, profile: 'test' }, ['add', 'broken-step'], {
+    execution: 'service', outputBytes: 8192, onOutput: (text) => { messages.push(text) },
+  })
+  expect(outcome.exitCode).toBe(0)
+  expect(messages.join('')).toContain('warning: broken-step install step failed: no interface')
+  expect(readProfileManifest('test', dir).dependencies).toMatchObject({ 'broken-step': '1' })
+})
+
 it('retains partial package-manager changes after a failed install without activating them', async () => {
   const { dir, context, pnpm } = fixture()
   pnpm.mutate = (target) => { install(target, 'partial') }

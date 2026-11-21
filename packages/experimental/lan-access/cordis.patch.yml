@@ -1,0 +1,22 @@
+# dsh-lan-access bundle patch — two rows, issued after the `dsh-base` and
+# `dsh-web-app` layers this profile lists before this bundle:
+#   - the `webserver` override that binds the GUI to one concrete LAN address
+#     (never the wildcard the server rejects);
+#   - the `lan-access` row that adds a `crypto.randomUUID` polyfill (browsers
+#     expose it only in a secure context, and a plain-HTTP LAN origin is not
+#     one) plus a compact layout for viewports up to 820px.
+#
+# The address is fixed where the bundle is installed — this checkout is deployed
+# on 172.19.1.100 — and stated here as ordinary configuration, so the row no
+# longer guesses at boot. A machine on another network edits `host` in its
+# profile's own `cordis.patch.yml` (which applies after this layer), or starts
+# `dsh web --host <address>`, which still wins. The port and TLS keep following
+# the launch flags, as in the Web bundle.
+- id: webserver
+  config:
+    host: '172.19.1.100'
+    port: !!js (ctx.webStartup.port ?? 3080)
+    tls: !!js ctx.webStartup.tls
+- id: lan-access
+  name: '@deepseek-ai/dsh-lan-access'
+  inject: [webServer]

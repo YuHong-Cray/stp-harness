@@ -1,0 +1,11 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <rect x="6" y="6" width="24" height="24" rx="6" fill="url(#login-a)" fill-opacity="0.22"/>
+  <rect x="6.75" y="6.75" width="22.5" height="22.5" rx="5.25" stroke="url(#login-a)" stroke-width="1.4"/>
+  <path d="M18 13.5L22.5 18L18 22.5L13.5 18Z" stroke="url(#login-a)" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="18" cy="18" r="1.8" fill="#9CC2FF"/>
+  <defs>
+    <linearGradient id="login-a" x1="6" y1="6" x2="30" y2="30" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#6D8BFF"/><stop offset="1" stop-color="#3350D8"/>
+    </linearGradient>
+  </defs>
+</svg>

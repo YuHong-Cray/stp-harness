@@ -1,0 +1,18 @@
+# ttot-chat bundle patch — two rows over the tool registry and the web server:
+#   - ttot    the `ttot` model tool: chat-server lifecycle plus API and WebSocket
+#             chat operations. User management reads and writes the dsh-login
+#             account base when $DSH_HOME/dsh-login.json configures a MySQL
+#             table shared with the login gate.
+#   - ttot-ui the Web-GUI entry button plus the same-origin /ttot proxy that keeps
+#             the chat on the GUI's own origin.
+#
+# The chat server itself is not a dsh plugin: the `ttot` row copies the packaged
+# server into `$DSH_HOME/ttot-chat`, installs its dependencies there, and spawns
+# it detached on first use (port 3000, or TTOT_HTTP_PORT).
+- insert:
+    - id: ttot
+      name: '@deepseek-ai/dsh-ttot-chat'
+      inject: [tools]
+    - id: ttot-ui
+      name: '@deepseek-ai/dsh-ttot-chat/ui'
+      inject: [webServer]

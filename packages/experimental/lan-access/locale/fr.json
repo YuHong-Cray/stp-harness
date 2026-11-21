@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Accès LAN",
+    "description": "Lie le Web GUI à une adresse LAN concrète de cette machine et fait fonctionner une origine LAN HTTP non chiffrée dans le navigateur."
+  }
+}

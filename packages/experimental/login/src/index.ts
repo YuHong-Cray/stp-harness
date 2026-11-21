@@ -1,0 +1,1148 @@
+/**
+ * dsh-login — the hub login gate for the Web GUI.
+ *
+ * The plugin wraps the HTTP server the Web bundle already serves: every request
+ * and socket upgrade passes the admission decision before reaching the app, and
+ * the gate serves its own register/login surface under `/dsh-login`.
+ *
+ * Admission (per request):
+ *   1. the peer must be a real socket address; forwarding-proxy headers are
+ *      refused, so no spoofed client can claim to be someone else;
+ *   2. a non-loopback peer must be IPv4 inside the configured CIDR allowlist;
+ *   3. `/dsh-login/*` is the auth surface and always reaches the gate's routes;
+ *   4. a valid gate session cookie passes everything else through;
+ *   5. otherwise GET/HEAD is redirected to the login page and every other
+ *      request (including `/api` and upgrades) gets a 401.
+ *
+ * After a verified login the response also mints the GUI's built-in
+ * browser-session cookie (the same signed format the client connection uses and
+ * the same signing secret from the credentials service), so an account is
+ * enough to use the app — no launch-token URL needed.
+ *
+ * **Deployment on first run.** A missing `$DSH_HOME/dsh-login.json` is not an
+ * error: the gate writes a default config whose account store is the built-in
+ * SQLite file in the Harness home, creates it, and sends the first visitor to
+ * the register page with a prompt to create the administrator account. The
+ * first account registered there becomes the administrator.
+ *
+ * **Fallback.** When the administrator login cannot work — the account store
+ * is unreachable, or no administrator account exists yet and nobody may create
+ * one — the gate gives up and serves the app without itself, so a deployment is
+ * never locked out by its own gate. `disableFallback: true` in the config turns
+ * that off and keeps asking for a login.
+ *
+ * The config also carries the account store connection (`db`), the network
+ * policy, the administrator names, and the per-user instance settings, which
+ * hand a regular user off to a dedicated `dsh web` process.
+ *
+ * @module @deepseek-ai/dsh-login
+ */
+import { createHash } from 'node:crypto'
+import type { IncomingMessage, RequestListener, Server, ServerResponse } from 'node:http'
+import type { Duplex } from 'node:stream'
+import { resolve } from 'node:path'
+import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-credentials'
+import type {} from '@deepseek-ai/dsh-host-webserver'
+import {
+  COOKIE_NAME,
+  LoginLimiter,
+  SessionStore,
+  clearCookieHeader,
+  cookieHeader,
+  hashPassword,
+  originMatchesHost,
+  parseCookies,
+  requestHasProxyHeaders,
+  verifyPassword,
+} from './auth.ts'
+import { type Cidr, ipv4InCidrs, isLoopbackPeer, normalizePeerIp, parseCidrList } from './cidr.ts'
+import type { AccountStore } from './store.ts'
+import {
+  type ConfigLoad,
+  type HubConfig,
+  type InstanceConfig,
+  isUsername,
+  loadLoginConfig,
+  USERNAME_PATTERN,
+} from './config.ts'
+import { deriveHubBase, InstanceManager, lanIp } from './instances.ts'
+import {
+  decodeInnerPayload,
+  readInnerSecret,
+  innerCookieHeader,
+  innerCookieName,
+  mintHandoffToken,
+  mintInnerCookie,
+  requestAuthority,
+  verifyInnerCookie,
+} from './inner.ts'
+import { loginPage } from './page.js'
+import { resolveAdminState, selectStore } from './bootstrap.ts'
+
+/**
+ * The gate serves the app's own HTTP server, so it reads the webserver through
+ * `ctx.get` as well as the declared injection; the declaration in `apply` is
+ * what makes Cordis wait for the service.
+ */
+export const name = '@deepseek-ai/dsh-login'
+
+/** The login gate wraps the served HTTP surface and mints GUI cookies. */
+export const inject = ['webServer', 'credentials']
+
+/** This row's Cordis configuration. */
+export interface Config {
+  /**
+   * `true` disables the fallback that serves the app without the gate when the
+   * administrator login cannot work. The deployment's `dsh-login.json` may also
+   * set `disableFallback`.
+   */
+  disableFallback?: boolean
+}
+
+const AUTH_PREFIX = '/dsh-login/'
+const LOGIN_PATH = '/dsh-login/login'
+const REGISTER_PATH = '/dsh-login/register'
+const LOGOUT_PATH = '/dsh-login/logout'
+const STATE_PATH = '/dsh-login/state'
+const HEALTH_PATH = '/dsh-login/health'
+const ACCOUNT_PATH = '/dsh-login/account'
+const BODY_LIMIT = 64 * 1024
+const INNER_MAX_AGE_DAYS = 30
+const INNER_MAX_AGE_MS = INNER_MAX_AGE_DAYS * 24 * 60 * 60 * 1000
+const HUB_HANDOFF_TTL_SEC = 600
+
+const ERRORS = {
+  badOrigin: '请求来源不合法',
+  badBody: '请求体不是合法的 JSON',
+  invalidUsername: '用户名格式不正确：2-32 位，支持中英文、数字、下划线、点和短横线',
+  invalidPassword: '密码长度需为 8-128 位',
+  passwordMismatch: '两次输入的密码不一致',
+  badCredentials: '用户名或密码错误',
+  exists: '该用户名已被占用',
+  tooMany: '尝试次数过多，请 15 分钟后再试',
+  dbDown: '账号库暂不可用，请稍后重试',
+  registerDisabled: '注册功能已关闭',
+  pendingApproval: '账号已注册，正在等待管理员审批；审批通过后即可登录',
+  rejectedApproval: '账号未通过管理员审批，请联系管理员',
+  registeredPending: '注册成功！请等待管理员审批，审批通过后即可登录',
+  registeredAdmin: '管理员账号已创建，正在进入应用',
+  firstRun: '首次启动：本机账号库已自动创建。请先注册管理员账号，该账号注册后立即生效。',
+  fallback: '登录服务暂不可用，已暂时跳过登录直接进入应用；修复管理员账号后刷新页面即可恢复登录。',
+  logoutRedirect: LOGIN_PATH,
+}
+
+/** The Harness home directory of this process. */
+function dshHomeOf(): string {
+  return process.env['DSH_HOME'] ?? `${process.env['HOME'] ?? ''}/.dsh`
+}
+
+/** @param req - the request. @returns its pathname, or `/` when unparsable. */
+function pathnameOf(req: IncomingMessage): string {
+  try {
+    return new URL(req.url ?? '/', 'http://x').pathname
+  } catch {
+    // A malformed request target is answered as the root path.
+    return '/'
+  }
+}
+
+/** @param res - the response. @param reason - diagnostic body. @param status - HTTP status. */
+function deny(res: ServerResponse, reason: string, status = 403): void {
+  res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
+  res.end(`forbidden: ${reason}\n`)
+}
+
+/** Send one JSON response. */
+function json(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+  res.end(`${JSON.stringify(body)}\n`)
+}
+
+/** Send one HTML response. */
+function html(res: ServerResponse, status: number, body: string, extraHeaders: Record<string, string> = {}): void {
+  res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', ...extraHeaders })
+  res.end(body)
+}
+
+/** Read a request body up to `limit` bytes. */
+function readBody(req: IncomingMessage, limit = BODY_LIMIT): Promise<string> {
+  return new Promise((resolveBody, rejectBody) => {
+    const chunks: Buffer[] = []
+    let size = 0
+    req.on('data', (chunk: Buffer) => {
+      size += chunk.length
+      if (size > limit) {
+        rejectBody(new Error('body too large'))
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => { resolveBody(Buffer.concat(chunks).toString('utf8')) })
+    req.on('error', rejectBody)
+  })
+}
+
+/** @param text - a form-encoded body. @returns its fields. */
+function parseForm(text: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const part of text.split('&')) {
+    if (part === '') continue
+    const idx = part.indexOf('=')
+    try {
+      const key = decodeURIComponent((idx < 0 ? part : part.slice(0, idx)).replaceAll('+', ' '))
+      out[key] = decodeURIComponent((idx < 0 ? '' : part.slice(idx + 1)).replaceAll('+', ' '))
+    } catch {
+      // A malformed percent sequence drops that field only.
+    }
+  }
+  return out
+}
+
+/** Decode a POST body as JSON first, then form-urlencoded (the no-JS fallback). */
+async function decodeBody(req: IncomingMessage): Promise<Record<string, unknown> | undefined> {
+  const raw = await readBody(req)
+  const type = String(req.headers['content-type'] ?? '')
+  if (type.includes('application/json')) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      return undefined
+    }
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed as Record<string, unknown> : undefined
+  }
+  return parseForm(raw)
+}
+
+/** @param value - a submitted username. @returns the trimmed name, or `undefined` when it breaks the rules. */
+function cleanUsername(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const text = value.trim()
+  if (!isUsername(text)) return undefined
+  if (/[\x00-\x1f\x7f]/u.test(text) || !USERNAME_PATTERN.test(text)) return undefined
+  return text
+}
+
+/** @param value - a submitted password. @returns it, or `undefined` when outside 8-128 characters. */
+function cleanPassword(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  return value.length < 8 || value.length > 128 ? undefined : value
+}
+
+/**
+ * Validate a `next` redirect target: a same-origin absolute path, or — when
+ * `allowAbsolute` accepts the URL — an absolute http(s) URL (a per-user
+ * instance bounces unauthenticated users here with its own URL as `next`).
+ * @param value - the submitted target.
+ * @param fallback - the target used when the value is rejected.
+ * @param allowAbsolute - absolute-URL predicate.
+ * @returns a safe target.
+ */
+function safeNext(value: unknown, fallback = '/', allowAbsolute?: (url: URL) => boolean): string {
+  if (typeof value !== 'string') return fallback
+  const text = value.trim()
+  if (text.length < 1 || text.length > 1024) return fallback
+  if (/[\r\n\u0000]/u.test(text)) return fallback
+  if (text.startsWith('/')) return text.startsWith('//') ? fallback : text
+  if (allowAbsolute !== undefined) {
+    try {
+      const url = new URL(text)
+      if ((url.protocol === 'http:' || url.protocol === 'https:') && allowAbsolute(url)) return url.toString()
+    } catch {
+      // Not a URL: the fallback below answers instead.
+    }
+  }
+  return fallback
+}
+
+/** @param portBase - the instance port base. @returns the absolute-URL predicate for instance ports of this host. */
+function absoluteNextAllowed(portBase: number): (url: URL) => boolean {
+  const hosts = new Set(['127.0.0.1'])
+  const lan = lanIp()
+  if (lan !== undefined) hosts.add(lan)
+  return (url) => {
+    if (!hosts.has(url.hostname)) return false
+    const port = url.port === '' ? (url.protocol === 'https:' ? 443 : 80) : Number(url.port)
+    return Number.isInteger(port) && port >= portBase && port <= portBase + 100_000
+  }
+}
+
+/** @param req - the request. @returns the login page URL carrying this request as `next`. */
+function loginRedirect(req: IncomingMessage): string {
+  try {
+    const url = new URL(req.url ?? '/', 'http://x')
+    const next = `${url.pathname}${url.search}`
+    if (!next.startsWith('/') || next.startsWith('//') || /[\r\n\u0000]/u.test(next) || next.length > 512) return LOGIN_PATH
+    return `${LOGIN_PATH}?next=${encodeURIComponent(next)}`
+  } catch {
+    // The bare login page is always a safe target.
+    return LOGIN_PATH
+  }
+}
+
+/** @param hostHeader - the Host header. @returns its hostname without port. */
+function hostNoPortOf(hostHeader: string | undefined): string | undefined {
+  const authority = requestAuthority(hostHeader)
+  if (authority === undefined) return undefined
+  const idx = authority.lastIndexOf(':')
+  return idx < 0 ? authority : authority.slice(0, idx)
+}
+
+/** One admission verdict. */
+interface Verdict {
+  readonly ok: boolean
+  readonly reason: string
+  readonly status?: number
+  readonly redirect?: string
+}
+
+/**
+ * Admission decision for one request.
+ * @param options - the request, config, allowlist, and session lookup.
+ * @returns the verdict.
+ */
+function admit({ req, cfg, cidrs, sessionOk }: {
+  req: IncomingMessage
+  cfg: HubConfig
+  cidrs: readonly Cidr[]
+  sessionOk: boolean
+}): Verdict {
+  const peer = normalizePeerIp(req.socket?.remoteAddress)
+  if (peer === undefined) return { ok: false, reason: 'no-peer', status: 403 }
+  if (cfg.rejectProxyHeaders) {
+    const bad = requestHasProxyHeaders(req.headers)
+    if (bad.length > 0) return { ok: false, reason: `proxy-headers ${bad.join(',')}`, status: 403 }
+  }
+  const loopback = isLoopbackPeer(peer)
+  if (!loopback && (peer.kind !== 'v4' || !ipv4InCidrs(peer.text, cidrs))) {
+    return { ok: false, reason: `cidr ${peer.text}`, status: 403 }
+  }
+  const path = pathnameOf(req)
+  if (path.startsWith(AUTH_PREFIX)) return { ok: true, reason: 'auth-path' }
+  if (sessionOk) return { ok: true, reason: 'session' }
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    return { ok: false, reason: 'auth', status: 401, redirect: loginRedirect(req) }
+  }
+  return { ok: false, reason: 'auth', status: 401 }
+}
+
+/**
+ * Answer one denied request: a redirect for a page read, a JSON error for
+ * `/api`, and the plain reason otherwise.
+ * @param req - the request.
+ * @param res - the response.
+ * @param verdict - the denial.
+ */
+function respondDenial(req: IncomingMessage, res: ServerResponse, verdict: Verdict): void {
+  const path = pathnameOf(req)
+  if (verdict.redirect !== undefined && (req.method === 'GET' || req.method === 'HEAD') && !path.startsWith('/api/')) {
+    res.writeHead(302, { location: verdict.redirect, 'cache-control': 'no-store' })
+    res.end()
+    return
+  }
+  if (path.startsWith('/api/')) json(res, verdict.status ?? 401, { error: 'unauthorized' })
+  else deny(res, verdict.reason, verdict.status ?? 403)
+}
+
+/** @param listener - one entry of the server's listener table. */
+function isRequestListener(listener: unknown): listener is RequestListener {
+  return typeof listener === 'function'
+}
+
+/** @param listener - one entry of the server's listener table. */
+function isUpgradeListener(listener: unknown): listener is UpgradeListener {
+  return typeof listener === 'function'
+}
+
+/** The listener shape node hands an HTTP server's `upgrade` event. */
+type UpgradeListener = (req: IncomingMessage, socket: Duplex, head: Buffer) => void
+
+/**
+ * Wrap the raw HTTP server so every request and upgrade is admitted first.
+ * @param server - the served HTTP server.
+ * @param decide - the admission function.
+ * @param bridgeCookie - returns a Set-Cookie value to attach when the request passed on the gate session.
+ * @returns the disposer that restores the original listeners.
+ */
+function installServerGate(
+  server: Server,
+  decide: (req: IncomingMessage) => Verdict,
+  bridgeCookie: (req: IncomingMessage) => string | undefined,
+  beforeDispatch?: (req: IncomingMessage, res: ServerResponse) => boolean,
+): () => void {
+  // The server's listener table is untyped at the call site: narrow once, here,
+  // where the gate re-emits the same `request` event into the same signatures.
+  const current = server.listeners('request').filter(isRequestListener)
+  server.removeAllListeners('request')
+  server.on('request', (req, res) => {
+    const verdict = decide(req)
+    if (verdict.ok && beforeDispatch?.(req, res) === true) return
+    if (!verdict.ok) {
+      const path = pathnameOf(req)
+      if (verdict.redirect !== undefined && (req.method === 'GET' || req.method === 'HEAD') && !path.startsWith('/api/')) {
+        res.writeHead(302, { location: verdict.redirect, 'cache-control': 'no-store' })
+        res.end()
+        return
+      }
+      respondDenial(req, res, verdict)
+      return
+    }
+    // Self-healing bridge: a request that passes on the gate session but lacks
+    // a working GUI browser-session cookie for this authority receives one, so
+    // the built-in gate passes from the next hop without a second login.
+    const injected = verdict.reason === 'session' ? bridgeCookie(req) : undefined
+    if (injected !== undefined) {
+      // The GUI's cookie rides out with whichever response status the app
+      // writes: set the header before the app starts writing, and keep
+      // appending when the app replaces the header itself.
+      const setHeader = res.setHeader.bind(res)
+      res.setHeader = (name: string, value: number | string | readonly string[]): ServerResponse => {
+        const appended = name.toLowerCase() === 'set-cookie'
+          ? [...Array.isArray(value) ? value : [String(value)], injected]
+          : value
+        return setHeader(name, appended)
+      }
+    }
+    for (const listener of current) listener.call(server, req, res)
+  })
+  const upgrades = server.listeners('upgrade').filter(isUpgradeListener)
+  server.removeAllListeners('upgrade')
+  server.on('upgrade', (req, socket, head) => {
+    const verdict = decide(req)
+    if (!verdict.ok) {
+      socket.write(`HTTP/1.1 ${String(verdict.status ?? 401)} Unauthorized\r\nConnection: close\r\n\r\n`)
+      socket.destroy()
+      return
+    }
+    for (const listener of upgrades) listener.call(server, req, socket, head)
+  })
+  return () => {
+    server.removeAllListeners('request')
+    for (const listener of current) server.on('request', listener)
+    server.removeAllListeners('upgrade')
+    for (const listener of upgrades) server.on('upgrade', listener)
+  }
+}
+
+/**
+ * Mount the hub gate.
+ * @param ctx - plugin context carrying the webserver and credentials services.
+ * @param rowConfig - this row's config.
+ */
+async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
+  const home = dshHomeOf()
+  const loaded: ConfigLoad = loadLoginConfig(home)
+  if (loaded.kind === 'created') {
+    console.warn(`dsh-login: created the default deployment config ${loaded.path}; the login gate deployed its own local account store`)
+  }
+  if (loaded.config.mode === 'instance') {
+    mountInstanceGate(ctx, loaded.config)
+    return
+  }
+  const cfg: HubConfig = rowConfig.disableFallback === true && loaded.config.disableFallback !== true
+    ? { ...loaded.config, disableFallback: true }
+    : loaded.config
+  const fallbackAllowed = cfg.disableFallback !== true
+  const cidrs = parseCidrList(cfg.allowCidrs)
+  const store: AccountStore = selectStore(cfg)
+  const sessions = new SessionStore(cfg.sessionTtlSec, `${home}/dsh-login-sessions.json`)
+  const limiter = new LoginLimiter()
+  let innerSecret: Buffer | undefined
+  let gateInstalled: (() => void) | undefined
+  let fallbackActive = false
+
+  const isAdmin = (username: string): boolean => cfg.adminUsers.includes(username)
+  const knownPorts = new Map<string, number>()
+  let managerInstance: InstanceManager | undefined
+
+  /** The GUI signing secret, or `undefined` when the host has not written one. */
+  const innerSecretOf = (): Buffer | undefined => innerSecret
+  let innerSecretPromise: Promise<void> | undefined
+  /**
+   * The GUI signing secret, read once from the credentials store.
+   *
+   * The provider loads its managed records into an in-memory view before
+   * activation, so the read is a cheap, already-settled operation; the
+   * synchronous `apply()` cannot await it, so it fires the read and records the
+   * promise, and every later request handler awaits the same promise before
+   * minting a cookie or handoff token.
+   */
+  const ensureInnerSecret = (): Promise<void> => {
+    if (innerSecret !== undefined) return Promise.resolve()
+    innerSecretPromise ??= readInnerSecret(ctx.credentials)
+      .then((secret) => {
+        if (secret !== undefined) innerSecret = secret
+      })
+      .catch(() => {
+        // A missing or unreadable record means no GUI cookie can be minted; the
+        // gate still serves its own session surface.
+      })
+      .finally(() => { innerSecretPromise = undefined })
+    return innerSecretPromise
+  }
+  /** The hub's own port: the bound listener's port, or the composition default before it binds. */
+  const hubPort = (): number => ctx.webServer.port ?? 3080
+
+
+  /** Lazily create the instance manager and refresh the hub's port/base URL. */
+  const manager = (): InstanceManager => {
+    if (managerInstance === undefined) {
+      managerInstance = new InstanceManager({
+        settings: cfg.instances,
+        hubHome: home,
+        hubPort: 0,
+        hubBase: '',
+        allowCidrs: cfg.allowCidrs,
+        rejectProxyHeaders: cfg.rejectProxyHeaders,
+        sharesSharedRefs: false,
+        logger: {
+          warn: (message) => { ctx.logger.warn(message) },
+          error: (message) => { ctx.logger.error(message) },
+        },
+        signingSecret: innerSecretOf,
+      })
+    }
+    const port = hubPort()
+    managerInstance.setHub(port, cfg.instances.hubBase !== '' ? cfg.instances.hubBase : deriveHubBase('', port))
+    return managerInstance
+  }
+
+  const sessionUser = (req: IncomingMessage): string | undefined => {
+    const token = parseCookies(req.headers.cookie)[COOKIE_NAME]
+    return sessions.get(token)?.user
+  }
+
+  /** Set-Cookie to attach to a session-valid response, or `undefined` when one is already valid. */
+  const bridgeCookie = (req: IncomingMessage): string | undefined => {
+    void ensureInnerSecret()
+    const authority = requestAuthority(req.headers.host)
+    if (authority === undefined || innerSecret === undefined) return undefined
+    const presented = parseCookies(req.headers.cookie)[innerCookieName(authority)]
+    if (presented !== undefined && verifyInnerCookie(presented, innerSecret, authority, INNER_MAX_AGE_MS)) return undefined
+    return innerCookieHeader(mintInnerCookie(innerSecret, authority, INNER_MAX_AGE_DAYS))
+  }
+
+  /**
+   * Admission decision. Administrators use the hub directly; a regular user's
+   * session only reaches the auth surface — everything else goes to their own
+   * instance, or back to the login page when its port is unknown.
+   */
+  const decide = (req: IncomingMessage): Verdict => {
+    if (fallbackActive) return { ok: true, reason: 'fallback' }
+    const verdict = admit({ req, cfg, cidrs, sessionOk: sessionUser(req) !== undefined })
+    if (!verdict.ok || verdict.reason !== 'session') return verdict
+    const user = sessionUser(req)
+    if (user === undefined || isAdmin(user)) return verdict
+    const path = pathnameOf(req)
+    if (path.startsWith(AUTH_PREFIX)) return verdict
+    const port = knownPorts.get(user)
+    if (port === undefined) return { ok: false, reason: 'instance-surface', status: 401, redirect: loginRedirect(req) }
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      const hostNoPort = hostNoPortOf(req.headers.host)
+      if (hostNoPort !== undefined) return { ok: false, reason: 'instance-surface', status: 401, redirect: `http://${hostNoPort}:${String(port)}/` }
+    }
+    return { ok: false, reason: 'instance-surface', status: 401 }
+  }
+
+  /**
+   * Install or remove the server gate to match the current mode. The wrapped
+   * server keeps one listener either way: in fallback mode that listener admits
+   * every request, which is what "serve without the gate" means.
+   */
+  const syncGate = (): void => {
+    gateInstalled?.()
+    gateInstalled = installServerGate(serverOf(ctx), fallbackActive ? () => ({ ok: true, reason: 'fallback' }) : decide, bridgeCookie)
+  }
+
+  /**
+   * Serve the app without the gate when the administrator login cannot work.
+   * @param reason - logged reason.
+   * @returns whether the fallback engaged.
+   */
+  const engageFallback = (reason: string): boolean => {
+    if (!fallbackAllowed) return false
+    if (!fallbackActive) {
+      fallbackActive = true
+      ctx.logger.warn(`dsh-login: ${reason}; the login gate is disabled and the app is served without it`
+        + ' (set "disableFallback": true in dsh-login.json to keep the gate)')
+    }
+    syncGate()
+    return true
+  }
+
+  /** Leave the fallback once the administrator login can work again. */
+  const clearFallback = (): void => {
+    if (!fallbackActive) return
+    fallbackActive = false
+    ctx.logger.warn('dsh-login: the administrator login works again; the login gate is active')
+    syncGate()
+  }
+
+  /** One live look at the administrator login state; engages the fallback when it is broken. */
+  const checkLoginHealth = async (): Promise<void> => {
+    const state = await resolveAdminState(store, isAdmin)
+    if (state.kind === 'broken') {
+      engageFallback(state.reason)
+      return
+    }
+    clearFallback()
+  }
+
+  /**
+   * Whether the deployment lets this unknown name become the administrator.
+   * The very first administrator of a fresh local account store takes the name
+   * it registers with; later additions need an administrator.
+   */
+  const bootstrapOpen = async (): Promise<boolean> => {
+    const state = await resolveAdminState(store, isAdmin)
+    return state.kind === 'admin-missing' && state.registrable
+  }
+
+  /**
+   * Issue the gate session cookie and (optionally) a minted GUI cookie for the
+   * request authority. Awaits the secret so the first hop carries both.
+   */
+  const loginCookies = async (req: IncomingMessage, username: string, withInnerCookie: boolean): Promise<string[]> => {
+    const headers = [cookieHeader(COOKIE_NAME, sessions.issue(username), cfg.sessionTtlSec)]
+    if (!withInnerCookie) return headers
+    const authority = requestAuthority(req.headers.host)
+    if (authority === undefined) return headers
+    if (innerSecret === undefined) await ensureInnerSecret()
+    if (innerSecret !== undefined) headers.push(innerCookieHeader(mintInnerCookie(innerSecret, authority, INNER_MAX_AGE_DAYS)))
+    return headers
+  }
+
+  /**
+   * Regular-user handoff: make sure the user's instance is up (provisioning on
+   * first use), then redirect to it with a short-lived handoff token.
+   */
+  const handoffRedirect = async (req: IncomingMessage, res: ServerResponse, username: string, next: string): Promise<void> => {
+    const hostNoPort = hostNoPortOf(req.headers.host) ?? '127.0.0.1'
+    const port = await manager().ensure(username)
+    knownPorts.set(username, port)
+    if (innerSecret === undefined) await ensureInnerSecret()
+    if (innerSecret === undefined) {
+      json(res, 503, { error: '内部错误：无法生成登录令牌，请重试' })
+      return
+    }
+    const authority = `${hostNoPort}:${String(port)}`
+    let target: string
+    if (next.startsWith('http://') || next.startsWith('https://')) {
+      try {
+        const url = new URL(next)
+        url.searchParams.delete('handoff')
+        target = url.toString()
+      } catch {
+        target = next
+      }
+    } else {
+      target = `http://${authority}${next === '' ? '/' : next}`
+    }
+    const handoff = mintHandoffToken(innerSecret, authority, HUB_HANDOFF_TTL_SEC)
+    const location = `${target}${target.includes('?') ? '&' : '?'}handoff=${encodeURIComponent(handoff.value)}`
+    const cookies = [cookieHeader(COOKIE_NAME, sessions.issue(username), cfg.sessionTtlSec)]
+    res.writeHead(302, { location, 'set-cookie': cookies, 'cache-control': 'no-store' })
+    res.end()
+  }
+
+  /** POST /dsh-login/login. */
+  const handleLogin = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const peer = normalizePeerIp(req.socket?.remoteAddress)
+    const ip = peer?.text ?? 'unknown'
+    if (!originMatchesHost(req.headers.origin, req.headers.host)) {
+      json(res, 403, { error: ERRORS.badOrigin })
+      return
+    }
+    if (!limiter.allow(ip)) {
+      json(res, 429, { error: ERRORS.tooMany })
+      return
+    }
+    let body: Record<string, unknown> | undefined
+    try {
+      body = await decodeBody(req)
+    } catch {
+      body = undefined
+    }
+    if (body === undefined) {
+      json(res, 400, { error: ERRORS.badBody })
+      return
+    }
+    const username = cleanUsername(body['username'])
+    const password = cleanPassword(body['password'])
+    if (username === undefined || password === undefined) {
+      json(res, 400, { error: username === undefined ? ERRORS.invalidUsername : ERRORS.invalidPassword })
+      return
+    }
+    let row
+    try {
+      row = await store.findByUsername(username)
+    } catch (error) {
+      const engaged = engageFallback(`the account store is unreachable (${String((error as Error).message)})`)
+      json(res, 503, { error: `${ERRORS.dbDown}（${String((error as Error).message)}）`, fallback: engaged })
+      return
+    }
+    const account = row
+    const verified = account !== undefined && verifyPassword(password, account.password_hash)
+    if (!verified) {
+      limiter.fail(ip)
+      // A recognized administrator whose password does not verify is the one
+      // case the fallback answers: the administrator login is what the gate
+      // exists to serve, so a deployment that cannot admit it is locked out.
+      if (account !== undefined && isAdmin(username)) {
+        const engaged = engageFallback(`the administrator login for ${JSON.stringify(username)} failed`)
+        json(res, engaged ? 200 : 401, engaged
+          ? { ok: true, fallback: true, message: ERRORS.fallback }
+          : { error: ERRORS.badCredentials })
+        return
+      }
+      json(res, 401, { error: ERRORS.badCredentials })
+      return
+    }
+    limiter.succeed(ip)
+    const status = typeof account.status === 'string' ? account.status : 'approved'
+    if (!isAdmin(username) && status !== 'approved') {
+      json(res, 403, { error: status === 'pending' ? ERRORS.pendingApproval : ERRORS.rejectedApproval, status })
+      return
+    }
+    void store.touchLastLogin(username).catch(() => {
+      // The audit stamp is best effort and never blocks a verified login.
+    })
+    clearFallback()
+    const next = safeNext(body['next'], '/', absoluteNextAllowed(cfg.instances.portBase))
+    if (isAdmin(username)) {
+      const cookies = await loginCookies(req, username, true)
+      if (req.headers['x-dsh-login-json'] === '1') {
+        res.writeHead(200, { 'content-type': 'application/json', 'set-cookie': cookies, 'cache-control': 'no-store' })
+        res.end(JSON.stringify({ ok: true, target: next }))
+        return
+      }
+      res.writeHead(302, { location: next, 'set-cookie': cookies, 'cache-control': 'no-store' })
+      res.end()
+      return
+    }
+    try {
+      await handoffRedirect(req, res, username, next)
+    } catch (error) {
+      ctx.logger.warn(`dsh-login: instance handoff for ${username} failed: ${String((error as Error).message)}`)
+      json(res, 503, { error: `独立环境准备失败：${String((error as Error).message)}` })
+    }
+  }
+
+  /** POST /dsh-login/register. */
+  const handleRegister = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const peer = normalizePeerIp(req.socket?.remoteAddress)
+    const ip = peer?.text ?? 'unknown'
+    const bootstrap = await bootstrapOpen().catch(() => false)
+    if (cfg.register !== 'open' && !bootstrap) {
+      json(res, 403, { error: ERRORS.registerDisabled })
+      return
+    }
+    if (!originMatchesHost(req.headers.origin, req.headers.host)) {
+      json(res, 403, { error: ERRORS.badOrigin })
+      return
+    }
+    if (!limiter.allow(ip)) {
+      json(res, 429, { error: ERRORS.tooMany })
+      return
+    }
+    let body: Record<string, unknown> | undefined
+    try {
+      body = await decodeBody(req)
+    } catch {
+      body = undefined
+    }
+    if (body === undefined) {
+      json(res, 400, { error: ERRORS.badBody })
+      return
+    }
+    const username = cleanUsername(body['username'])
+    const password = cleanPassword(body['password'])
+    const password2 = body['password2'] === undefined ? password : cleanPassword(body['password2'])
+    if (username === undefined) {
+      limiter.fail(ip)
+      json(res, 400, { error: ERRORS.invalidUsername })
+      return
+    }
+    if (password === undefined) {
+      limiter.fail(ip)
+      json(res, 400, { error: ERRORS.invalidPassword })
+      return
+    }
+    if (body['password2'] !== undefined && password !== password2) {
+      limiter.fail(ip)
+      json(res, 400, { error: ERRORS.passwordMismatch })
+      return
+    }
+    // Administrators and deployments that switched approval off are usable at
+    // once; everybody else lands in the approval queue. The bootstrap account
+    // of a fresh store is promoted below.
+    const becomesAdmin = bootstrap
+    const newStatus = isAdmin(username) || cfg.requireApproval !== true || becomesAdmin ? 'approved' : 'pending'
+    let result
+    try {
+      await store.ensureTable()
+      result = await store.register(username, hashPassword(password), newStatus)
+    } catch (error) {
+      const engaged = engageFallback(`the account store is unreachable (${String((error as Error).message)})`)
+      json(res, 503, { error: `${ERRORS.dbDown}（${String((error as Error).message)}）`, fallback: engaged })
+      return
+    }
+    if (!result.ok) {
+      limiter.fail(ip)
+      json(res, 409, { error: ERRORS.exists })
+      return
+    }
+    limiter.succeed(ip)
+    if (newStatus === 'pending') {
+      json(res, 200, { ok: true, pending: true, message: ERRORS.registeredPending })
+      return
+    }
+    if (newStatus === 'approved') await clearFallback()
+    try {
+      await handoffRedirect(req, res, username, safeNext(body['next'], '/', absoluteNextAllowed(cfg.instances.portBase)))
+    } catch (error) {
+      json(res, 503, { error: `独立环境准备失败：${String((error as Error).message)}` })
+    }
+  }
+
+  /** The gate's own routes under `/dsh-login`. */
+  const handleAuthRoute = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const url = new URL(req.url ?? '/', 'http://x')
+    const path = url.pathname
+    if (path === LOGIN_PATH && req.method === 'POST') {
+      await handleLogin(req, res)
+      return
+    }
+    if (path === REGISTER_PATH && req.method === 'POST') {
+      await handleRegister(req, res)
+      return
+    }
+    if (path === LOGIN_PATH && req.method === 'GET') {
+      const adminState = await resolveAdminState(store, isAdmin).catch(() => ({ kind: 'broken' as const, reason: 'store unreachable' }))
+      const registerOpen = cfg.register === 'open' || adminState.kind === 'admin-missing'
+      const firstRun = adminState.kind === 'admin-missing' && adminState.registrable
+      html(res, 200, loginPage({
+        next: safeNext(url.searchParams.get('next'), '/', absoluteNextAllowed(cfg.instances.portBase)),
+        registerOpen,
+        mode: firstRun || url.searchParams.get('mode') === 'register' ? 'register' : 'login',
+        notice: [
+          url.searchParams.get('registered') === 'pending' ? ERRORS.registeredPending : '',
+          firstRun ? ERRORS.firstRun : '',
+          fallbackActive ? ERRORS.fallback : '',
+        ].filter(text => text !== '').join(' '),
+        adminName: cfg.adminUsers.length === 1 ? cfg.adminUsers[0] ?? '' : '',
+      }))
+      return
+    }
+    if (path === STATE_PATH && req.method === 'GET') {
+      const user = sessionUser(req)
+      const adminState = await resolveAdminState(store, isAdmin).catch(() => ({ kind: 'broken' as const, reason: 'store unreachable' }))
+      json(res, 200, {
+        authenticated: user !== undefined,
+        ...user === undefined ? {} : { username: user, admin: isAdmin(user) },
+        db: adminState.kind === 'broken' ? 'down' : 'up',
+        dbDriver: store.label.split(':')[0] ?? 'sqlite',
+        register: cfg.register,
+        fallback: fallbackActive,
+      })
+      return
+    }
+    if (path === HEALTH_PATH && req.method === 'GET') {
+      const adminState = await resolveAdminState(store, isAdmin).catch(() => ({ kind: 'broken' as const, reason: 'store unreachable' }))
+      json(res, 200, {
+        ok: true,
+        db: adminState.kind === 'broken' ? 'down' : 'up',
+        dbDriver: store.label.split(':')[0] ?? 'sqlite',
+        fallback: fallbackActive,
+      })
+      return
+    }
+    if (path === LOGOUT_PATH && (req.method === 'GET' || req.method === 'POST')) {
+      sessions.drop(parseCookies(req.headers.cookie)[COOKIE_NAME])
+      res.writeHead(302, { location: ERRORS.logoutRedirect, 'set-cookie': [clearCookieHeader(COOKIE_NAME)], 'cache-control': 'no-store' })
+      res.end()
+      return
+    }
+    if (path === ACCOUNT_PATH && req.method === 'GET') {
+      const user = sessionUser(req)
+      if (user === undefined) {
+        res.writeHead(302, { location: `${LOGIN_PATH}?next=${encodeURIComponent(ACCOUNT_PATH)}`, 'cache-control': 'no-store' })
+        res.end()
+        return
+      }
+      html(res, 200, accountPage(user, isAdmin(user), knownPorts.get(user)))
+      return
+    }
+    json(res, 404, { error: 'not found' })
+  }
+  ctx.webServer.register({
+    kind: 'prefix',
+    path: '/dsh-login',
+    handler: (req, res) => {
+      handleAuthRoute(req, res).catch(() => {
+        if (!res.headersSent) {
+          json(res, 500, { error: 'internal error' })
+          return
+        }
+        res.end()
+      })
+    },
+  })
+  // Deploy the account store on first use and state what is missing. A store
+  // that cannot open, or a deployment with no administrator yet, is a login
+  // that cannot work — the fallback then serves the app instead.
+  void (async () => {
+    try {
+      await store.ensureTable()
+      ctx.logger.info(`dsh-login: hub gate active; store=${store.label}; register=${cfg.register}; `
+        + `admins=${cfg.adminUsers.length > 0 ? cfg.adminUsers.join(',') : '(none)'}; `
+        + `instances=${cfg.instances.root} (portBase ${String(cfg.instances.portBase)}); cidrs=${cfg.allowCidrs.join(',')}`)
+      if (loaded.kind === 'created') {
+        ctx.logger.info('dsh-login: first run — open the login page and register the administrator account '
+          + `("${cfg.adminUsers[0] ?? '<your name>'}" is the configured administrator name)`)
+      }
+      await checkLoginHealth()
+    } catch (error) {
+      ctx.logger.error(`dsh-login: the account store ${store.label} could not be opened at startup: ${String((error as Error).message)}`)
+      engageFallback(`the account store ${store.label} could not be opened`)
+    }
+  })()
+  if (loaded.kind === 'created') {
+    // The prompt also reaches an operator who starts the server without a
+    // browser: stdout, where a background launch is read.
+    console.info(`dsh-login: created ${loaded.path} with the built-in local account store; `
+      + 'open the Web GUI and register the administrator account (the first registration becomes the administrator)')
+  }
+
+  ctx.effect(() => () => {
+    gateInstalled?.()
+    gateInstalled = undefined
+    store.close()
+  })
+  syncGate()
+  // Kick off the signing-secret read; the first request that needs a cookie or
+  // handoff waits on the same promise.
+  void ensureInnerSecret()
+
+  /** The account page: who is signed in, and how to switch. */
+  const accountPage = (username: string, admin: boolean, port: number | undefined): string => pageBody(username, admin, port)
+}
+
+/**
+ * Render the account page.
+ * @param username - the signed-in account.
+ * @param admin - whether it is an administrator.
+ * @param port - the account's instance port, if provisioned.
+ * @returns the page HTML.
+ */
+function pageBody(username: string, admin: boolean, port: number | undefined): string {
+  const instance = port === undefined
+    ? ''
+    : `<div class="r"><b>独立环境</b><span>http://${escapeText(`${lanIp() ?? '127.0.0.1'}:${String(port)}`)}/</span></div>`
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>账户 · STP Harness</title>
+<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0e14;color:#e8ebf2;font:15px system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+.c{width:min(420px,100%);background:#11141c;border:1px solid #232936;border-radius:16px;padding:26px 24px}
+h1{margin:0 0 14px;font-size:17px}.r{display:flex;gap:10px;margin:10px 0;font-size:14px}.r b{min-width:88px;color:#8b94a7;font-weight:500}
+a.btn{display:inline-block;margin-top:8px;padding:8px 14px;border-radius:9px;background:#4463ef;color:#fff;text-decoration:none;font-size:14px}
+a.alt{background:#1a2030;color:#aab8ff}</style></head>
+<body><main class="c"><h1>账户中心</h1>
+<div class="r"><b>当前登录</b><span>${escapeText(username)}${admin ? '（管理员）' : ''}</span></div>
+${instance}
+<a class="btn" href="/">进入应用</a> <a class="btn alt" href="/dsh-login/logout">退出登录</a>
+</main></body></html>`
+}
+
+/**
+ * The raw HTTP server the app is served from. The webserver wraps its own socket
+ * in a `fetch` handler, so the gate reaches that handler's server and re-emits
+ * admitted requests into it; without the socket nothing is serving, and the
+ * gate then has nothing to wrap.
+ * @param ctx - plugin context carrying the webserver service.
+ * @returns the served HTTP server.
+ * @throws when the app has not bound its listener.
+ */
+function serverOf(ctx: Context): Server {
+  return ctx.webServer.httpServer()
+}
+
+/**
+ * Mount the hub gate once its host services exist. Stated synchronously: the
+ * function only declares its injections and starts the asynchronous mount, so a
+ * refused start is reported through the returned promise instead of leaving a
+ * plugin that never ran.
+ * @param ctx - plugin context carrying the webserver and credentials services.
+ * @param rowConfig - this row's config.
+ */
+export function apply(ctx: Context, rowConfig: Config = {}): void {
+  mountGate(ctx, rowConfig).catch((error: unknown) => {
+    ctx.logger.error(`dsh-login: the login gate failed to start: ${error instanceof Error ? error.message : String(error)}`)
+  })
+}
+
+/** @param text - user-controlled text. @returns it escaped for HTML text content. */
+function escapeText(text: string): string {
+  return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
+}
+
+/**
+ * Mount the gate of one dedicated per-user instance (instance mode).
+ *
+ * No account store and no session file: the only credential is the GUI's own
+ * browser-session cookie for this authority, and an unauthenticated visitor is
+ * sent to the hub's login page with this URL as `next`. The hub hands the
+ * visitor back with a short-lived, single-use handoff token, which this gate
+ * converts into a regular long-lived cookie.
+ * @param ctx - plugin context carrying the web server and credentials.
+ * @param cfg - the instance-mode config.
+ */
+function mountInstanceGate(ctx: Context, cfg: InstanceConfig): void {
+  const cidrs = parseCidrList(cfg.allowCidrs)
+  const healthPath = '/dsh-login/health'
+  const statePath = '/dsh-login/state'
+  const logoutPath = '/dsh-login/logout'
+  let innerSecret: Buffer | undefined
+  const consumed = new Map<string, number>()
+
+  /** The identity of this deployment, so the hub can tell which home a port serves. */
+  const identity = (() => {
+    const home = dshHomeOf()
+    return createHash('sha256').update(resolve(home), 'utf8').digest('hex').slice(0, 16)
+  })()
+
+  /** @returns whether the GUI's browser-session cookie verifies for this request. */
+  const innerOk = (req: IncomingMessage): boolean => {
+    if (innerSecret === undefined) return false
+    const authority = requestAuthority(req.headers.host)
+    if (authority === undefined) return false
+    const value = parseCookies(req.headers.cookie)[innerCookieName(authority)]
+    return value !== undefined && verifyInnerCookie(value, innerSecret, authority, INNER_MAX_AGE_MS)
+  }
+
+  /** @returns the absolute URL of this request, for the hub's `next`. */
+  const absUrlOf = (req: IncomingMessage): string | undefined => {
+    const authority = requestAuthority(req.headers.host)
+    return authority === undefined ? undefined : `http://${authority}${req.url ?? '/'}`
+  }
+
+  /** @returns the hub's login page, carrying this request as `next`. */
+  const hubLoginUrl = (req: IncomingMessage): string => {
+    const abs = absUrlOf(req)
+    return `${cfg.hubBase}dsh-login/login${abs === undefined ? '' : `?next=${encodeURIComponent(abs)}`}`
+  }
+
+  /** @returns whether a token carries the short lifetime the hub minted. */
+  const isShortLived = (value: unknown): boolean => {
+    const payload = decodeInnerPayload(value)
+    return payload !== undefined && payload.expiresAt - payload.issuedAt <= (cfg.handoffTtlSec + 5) * 1000
+  }
+
+  /** Single use: records accepted handoff tokens for the life of the process. */
+  const handoffSeen = (value: string): boolean => {
+    const key = createHash('sha256').update(value).digest('hex')
+    const now = Date.now()
+    if (consumed.size > 2000) {
+      for (const [entry, expiresAt] of consumed) if (expiresAt < now) consumed.delete(entry)
+    }
+    if (consumed.has(key)) return true
+    consumed.set(key, now + cfg.handoffTtlSec * 1000 + 60_000)
+    return false
+  }
+
+  /** Admission for this instance: the instance's own paths, a valid cookie, or a handoff. */
+  const decide = (req: IncomingMessage): Verdict => {
+    const peer = normalizePeerIp(req.socket?.remoteAddress)
+    if (peer === undefined) return { ok: false, reason: 'no-peer', status: 403 }
+    if (cfg.rejectProxyHeaders) {
+      const bad = requestHasProxyHeaders(req.headers)
+      if (bad.length > 0) return { ok: false, reason: `proxy-headers ${bad.join(',')}`, status: 403 }
+    }
+    if (!isLoopbackPeer(peer) && (peer.kind !== 'v4' || !ipv4InCidrs(peer.text, cidrs))) {
+      return { ok: false, reason: `cidr ${peer.text}`, status: 403 }
+    }
+    const path = pathnameOf(req)
+    if (path === healthPath || path === statePath || path === logoutPath) return { ok: true, reason: 'instance-path' }
+    if (innerOk(req)) return { ok: true, reason: 'inner' }
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      try {
+        if (new URL(req.url ?? '/', 'http://x').searchParams.has('handoff')) return { ok: true, reason: 'handoff' }
+      } catch {
+        // An unparsable request target falls through to the login redirect.
+      }
+      return { ok: false, reason: 'auth', status: 401, redirect: hubLoginUrl(req) }
+    }
+    return { ok: false, reason: 'auth', status: 401 }
+  }
+
+  /**
+   * Verify a handoff token and convert it into this gate's long-lived cookie.
+   * The token is a one-shot minting authorization and never becomes a cookie.
+   */
+  const handleHandoff = (req: IncomingMessage, res: ServerResponse): void => {
+    let url: URL
+    try {
+      url = new URL(req.url ?? '/', 'http://x')
+    } catch {
+      res.writeHead(302, { location: `${cfg.hubBase}dsh-login/login`, 'cache-control': 'no-store' })
+      res.end()
+      return
+    }
+    const authority = requestAuthority(req.headers.host)
+    const accepted = innerSecret !== undefined && authority !== undefined
+      && url.searchParams.getAll('handoff').some(value => verifyInnerCookie(value, innerSecret, authority, INNER_MAX_AGE_MS)
+        && isShortLived(value) && !handoffSeen(value))
+    if (!accepted || innerSecret === undefined || authority === undefined) {
+      res.writeHead(302, { location: hubLoginUrl(req), 'cache-control': 'no-store' })
+      res.end()
+      return
+    }
+    const clean = new URLSearchParams(url.search)
+    clean.delete('handoff')
+    const search = clean.toString()
+    res.writeHead(303, {
+      location: search === '' ? url.pathname : `${url.pathname}?${search}`,
+      'set-cookie': innerCookieHeader(mintInnerCookie(innerSecret, authority, INNER_MAX_AGE_DAYS)),
+      'referrer-policy': 'no-referrer',
+      'cache-control': 'no-store',
+    })
+    res.end()
+  }
+
+  ctx.webServer.register({
+    kind: 'prefix',
+    path: '/dsh-login',
+    handler: (req, res) => {
+      const path = pathnameOf(req)
+      if (path === healthPath) {
+        json(res, 200, { ok: true, instance: true, identity })
+        return
+      }
+      if (path === statePath) {
+        json(res, 200, { authenticated: innerOk(req), instance: true })
+        return
+      }
+      if (path === logoutPath) {
+        const authority = requestAuthority(req.headers.host)
+        const cookies = authority === undefined ? [] : [clearCookieHeader(innerCookieName(authority))]
+        res.writeHead(302, { location: cfg.hubBase, 'set-cookie': cookies, 'cache-control': 'no-store' })
+        res.end()
+        return
+      }
+      json(res, 404, { error: 'not found' })
+    },
+  })
+
+  ctx.effect(() => installServerGate(
+    serverOf(ctx),
+    decide,
+    () => undefined,
+    (req, res) => {
+      if (decide(req).reason !== 'handoff') return false
+      handleHandoff(req, res)
+      return true
+    },
+  ), 'dsh-login: instance gate')
+  ctx.logger.info(`dsh-login: instance gate active; hub=${cfg.hubBase}; cidrs=${cfg.allowCidrs.join(',')}`)
+}

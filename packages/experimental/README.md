@@ -72,6 +72,10 @@ Promotion requires a named product role, documented public behavior and limitati
 | [`voice-input-bundle`](voice-input-bundle/README.md) | Default-disabled optional voice input composition | — |
 | [`client-ui-stats`](client-ui-stats/README.md) | Per-turn and per-step context, timing, cache, and tool cost for Web | — |
 | [`auto-review`](auto-review/README.md) | Explicit Web layer for same-model review before each native or PTC inner tool call | — |
+| [`lan-access`](lan-access/README.md) | Optional Web bundle binding the GUI to one concrete LAN address, with the index rows a plain-HTTP LAN origin needs | — |
+| [`login`](login/README.md) | Optional Web bundle gating the GUI behind registration and login, deploying its local account store on first run and serving without the gate when the administrator login cannot work | — |
+| [`remote-development`](remote-development/README.md) | Optional Web bundle routing files, shell, and processes to a workspace on an SSH host | — |
+| [`ttot-chat`](ttot-chat/README.md) | Optional T-to-T instant-messaging bundle: the chat server, its Web-GUI entry, and one model tool | `ttot` model tool |
 | [`subagent-oar`](subagent-oar/README.md) | Run standalone external coding-agent tasks through OAR | `ctx.subagents` |
 | [`tool-subagent-oar`](tool-subagent-oar/README.md) | Select a configured external agent for each delegated task | `ctx.tools` |
 | [`claude-code-mods`](claude-code-mods/README.md) | Run Claude Code mods as plugins: their hook chains on harness extension points and a band above the prompt | `ctx.claudeCodeMods` |

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Remote development",
+    "description": "Choose a workspace on an SSH host and let the agent work there with the same tools — files, shell, and processes are routed to the remote host."
+  }
+}

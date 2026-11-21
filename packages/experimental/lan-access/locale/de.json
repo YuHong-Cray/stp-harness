@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "LAN-Zugriff",
+    "description": "Bindet die Web-GUI an eine konkrete LAN-Adresse dieser Maschine und hält einen unverschlüsselten LAN-HTTP-Ursprung im Browser nutzbar."
+  }
+}
