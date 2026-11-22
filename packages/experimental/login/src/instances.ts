@@ -31,22 +31,42 @@
  */
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { chmod, chown, copyFile, cp, lstat, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { createConnection } from 'node:net'
 import { networkInterfaces } from 'node:os'
-import { join, resolve, sep } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import type { InstanceSettings } from './config.ts'
 import { isUsername, saveLoginConfig } from './config.ts'
 
 const INSTANCE_JSON = 'instance.json'
 
-/**
- * The local name a profile installs this bundle under: the npm package is
- * `@deepseek-ai/dsh-login`, while `dsh plugin add` records the unscoped name for
- * a workspace package, and the instance profile lists the same name.
- */
+/** The package an instance profile depends on and lists as a bundle. */
+export const LOGIN_PACKAGE_NAME = '@deepseek-ai/dsh-login'
+
+/** The directory name the instance profile vendors this package under. */
 export const LOGIN_PROFILE_BUNDLE = 'dsh-login'
+
+/**
+ * Read a profile manifest without throwing.
+ * @param dir - the profile directory.
+ * @returns the manifest, or `undefined` when it is absent or unreadable.
+ */
+/** The manifest fields an instance profile mirrors from the hub's. */
+interface ProfileManifestFields {
+  readonly dsh?: { readonly profile?: { readonly bundles?: string[] } }
+  readonly dependencies?: Readonly<Record<string, unknown>>
+}
+
+function readProfileManifestSafe(dir: string): ProfileManifestFields | undefined {
+  try {
+    const text = readFileSync(join(dir, 'package.json'), 'utf8')
+    return JSON.parse(text) as ProfileManifestFields
+  } catch {
+    // A hub profile that cannot be read contributes no composition.
+    return undefined
+  }
+}
 
 const READY_TIMEOUT_MS = 120_000
 const READY_POLL_MS = 750
@@ -160,14 +180,20 @@ function probeHosts(): string[] {
 }
 
 /**
- * The hub's canonical base URL: explicit config, else the LAN IP, else loopback.
+ * The hub's canonical base URL: explicit config, else the address the hub binds.
+ *
+ * An instance sends an unauthenticated visitor here, so this must be an address
+ * the browser already reached. A fresh LAN probe would name whichever interface
+ * looked most likely, which can be one the browser cannot use — a loopback hub
+ * would send its users to a LAN address they may not be able to open.
  * @param explicit - `instances.hubBase`, or `''`.
  * @param listenPort - the hub's listening port.
+ * @param bindHost - the address the hub binds.
  * @returns a URL with a trailing slash.
  */
-export function deriveHubBase(explicit: string, listenPort: number): string {
+export function deriveHubBase(explicit: string, listenPort: number, bindHost: string): string {
   if (explicit !== '') return explicit
-  return `http://${lanIp() ?? '127.0.0.1'}:${String(listenPort)}/`
+  return `http://${bindHost}:${String(listenPort)}/`
 }
 
 /**
@@ -361,13 +387,16 @@ export async function findBlockingAncestor(target: string): Promise<string | und
  * tsconfig directory. That keeps a profile portable — `checkout` defaults to
  * the directory this package was compiled in, which is a build-machine path in
  * a published bundle.
- * @param checkout - the checkout that owns `apps/cli`, for the source-plane loader.
  * @returns the entry file, loader flags, and extra child environment.
  * @throws when this process is neither the `bin.ts` source entry nor the
  *   `bin.js` built entry, so no hub executable can be found.
  */
-export function instanceLaunchVector(checkout: string): { entry: string; execArgv: string[]; env: Record<string, string> } {
-  const hubEntry = process.argv[1] === undefined ? undefined : resolve(process.argv[1])
+export function instanceLaunchVector(): { entry: string; execArgv: string[]; env: Record<string, string> } {
+  // `argv[1]` is relative when the launcher named the script that way
+  // (`node --import tsx/esm apps/cli/src/bin.ts`), so it resolves against THIS
+  // process's directory. The child runs in the tenant's home, where that
+  // relative path names nothing.
+  const hubEntry = process.argv[1] === undefined ? undefined : resolve(process.cwd(), process.argv[1])
   const cliEntry = (suffix: string): boolean => hubEntry !== undefined
     && hubEntry.endsWith(`${sep}${suffix}`)
     && hubEntry.includes(`${sep}apps${sep}cli${sep}`)
@@ -378,15 +407,45 @@ export function instanceLaunchVector(checkout: string): { entry: string; execArg
     )
   }
   if (cliEntry('bin.ts') && hubEntry !== undefined) {
+    // A source-plane hub is its own checkout: the loader and tsconfig come from
+    // the tree the running entry belongs to (`apps/cli/bin.ts` is two levels
+    // below it), never from the configured `checkout`. A configured path is a
+    // different machine's location in a published bundle, and inside a tenant
+    // profile the package sits under `vendor/`, one level short of the root.
+    const root = resolveHubRoot(hubEntry)
     return {
       entry: hubEntry,
-      execArgv: ['--import', join(checkout, 'node_modules', 'tsx', 'dist', 'esm', 'index.mjs')],
-      env: { TSX_TSCONFIG_PATH: join(checkout, 'tsconfig.json') },
+      execArgv: ['--import', join(root, 'node_modules', 'tsx', 'dist', 'esm', 'index.mjs')],
+      env: { TSX_TSCONFIG_PATH: join(root, 'tsconfig.json') },
     }
   }
   // A `bin.js` hub has already proved the entry above; any other launch is refused there.
   if (hubEntry === undefined) throw new Error('dsh-login: this process has no script entry to mirror')
   return { entry: hubEntry, execArgv: [], env: {} }
+}
+
+/**
+ * The checkout that owns a CLI entry.
+ *
+ * The entry sits at `apps/cli/src/bin.ts` in a source tree and at
+ * `apps/cli/bin.js` in a build, so the depth differs; the checkout is the
+ * directory whose `apps/cli` holds the entry.
+ * @param cliEntry - an absolute CLI entry path.
+ * @returns the checkout directory.
+ * @throws when no ancestor directory holds `apps/cli`.
+ */
+function resolveHubRoot(cliEntry: string): string {
+  let current = resolve(cliEntry)
+  while (true) {
+    const parent = dirname(current)
+    if (parent === current) throw new Error(`dsh-login: ${cliEntry} is not inside a checkout's apps/cli directory`)
+    current = parent
+    if (current.endsWith(`${sep}cli`) && dirname(current).endsWith(`${sep}apps`)) {
+      const root = dirname(dirname(current))
+      // `apps/cli/src/bin.ts` has one extra level; the directory holding `apps/` is the root.
+      return root.endsWith(`${sep}src`) ? dirname(root) : root
+    }
+  }
 }
 
 /**
@@ -478,7 +537,6 @@ export function packageRootOf(moduleDir: string): string | undefined {
 export class InstanceManager {
   private readonly root: string
   private readonly portBase: number
-  private readonly checkout: string
   private readonly hubHome: string
   private readonly bindHost: string
   private hubPort: number
@@ -491,7 +549,6 @@ export class InstanceManager {
     this.options = options
     this.root = resolve(options.settings.root)
     this.portBase = options.settings.portBase
-    this.checkout = resolve(options.settings.checkout)
     this.hubHome = resolve(options.hubHome)
     this.hubPort = options.hubPort
     this.hubBase = options.hubBase
@@ -825,7 +882,8 @@ export class InstanceManager {
     // The local bundle name: an installed profile lists this bundle under it
     // (the npm package is `@deepseek-ai/dsh-login`, the loader row id is
     // `db-login`), and the instance profile uses the same name.
-    const source = await resolvePluginSource(join(this.hubHome, 'profiles', 'web'), LOGIN_PROFILE_BUNDLE)
+    const source = await resolvePluginSource(join(this.hubHome, 'profiles', 'web'), LOGIN_PACKAGE_NAME)
+      ?? await resolvePluginSource(join(this.hubHome, 'profiles', 'web'), LOGIN_PROFILE_BUNDLE)
       // The hub itself proves where this package lives, whatever shape the
       // profile installed it in (link, copy, or the checkout's own directory).
       ?? packageRootOf(import.meta.dirname)
@@ -845,18 +903,28 @@ export class InstanceManager {
       await cp(join(source, entry), join(vendorDst, entry), { recursive: true, dereference: true })
     }
 
-    const extraDependencies = Object.fromEntries(Object.entries(this.options.settings.extraDependencies)
-      .filter(([name, spec]) => name !== '' && spec !== ''))
+    // A tenant profile is the hub's own composition with the login gate in
+    // place. Its bundles match the hub's, except that the gate is this
+    // profile's own vendored copy. A bundle the hub's own profile does not
+    // depend on — the base and Web layers an installation ships — stays a
+    // bundle name only, exactly as the hub lists it.
+    const dependencies: Record<string, string> = {
+      ...this.hubProfileDependencies(),
+      [LOGIN_PACKAGE_NAME]: `file:./vendor/${LOGIN_PROFILE_BUNDLE}`,
+      ...this.options.settings.extraDependencies,
+    }
+    // The layers the hub composes: its own list, all of whose bundles an
+    // installation resolves for the instance too.
+    const hubBundles = this.hubProfileBundles().filter(bundle => bundle !== LOGIN_PACKAGE_NAME)
+    if (hubBundles.length === 0) throw new Error(`dsh-login: the hub profile at ${join(this.hubHome, 'profiles', 'web')} lists no bundles to mirror`)
+    // The gate row must stay last: its insert appends after the rows it needs.
+    const bundles = [...hubBundles, LOGIN_PACKAGE_NAME,
+      ...this.options.settings.extraBundles.filter(bundle => !hubBundles.includes(bundle) && bundle !== LOGIN_PACKAGE_NAME)]
     await writeFile(join(profileDir, 'package.json'), `${JSON.stringify({
       name: 'dsh-profile-web',
       private: true,
-      dependencies: { [LOGIN_PROFILE_BUNDLE]: `file:./vendor/${LOGIN_PROFILE_BUNDLE}`, ...extraDependencies },
-      dsh: {
-        profile: {
-          bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', LOGIN_PROFILE_BUNDLE, ...this.options.settings.extraBundles],
-          patchReload: 'live',
-        },
-      },
+      dependencies,
+      dsh: { profile: { bundles, patchReload: 'live' } },
     }, null, 2)}\n`)
     await writeFile(join(profileDir, 'pnpm-workspace.yaml'), PROFILE_PNPM_WORKSPACE)
     await writeFile(join(profileDir, '.npmrc'), PACKAGE_IMPORT_NPMRC)
@@ -868,7 +936,14 @@ export class InstanceManager {
       allowCidrs: [...this.options.allowCidrs],
       rejectProxyHeaders: this.options.rejectProxyHeaders,
     })
-    await this.runPnpmInstall(profileDir)
+    // A tenant's first sign-in waits on this install, so a failure names the
+    // profile and the manager's diagnostics instead of a bare timeout.
+    await this.runPnpmInstall(profileDir).catch((error: unknown) => {
+      throw new Error(
+        `dsh-login: preparing ${username}'s environment failed while installing ${profileDir} `
+        + `(${error instanceof Error ? error.message : String(error)})`,
+      )
+    })
     if (this.isolationEnabled()) {
       const account = await ensureOsAccount(osUserFor(username, this.options.settings.osUserPrefix), dir)
       const broken = await breakSharedHardlinks(dir)
@@ -878,8 +953,24 @@ export class InstanceManager {
     }
   }
 
+  /** The hub profile's bundle list, read once; an unreadable profile contributes nothing. */
+  private hubProfileBundles(): string[] {
+    const manifest = readProfileManifestSafe(join(this.hubHome, 'profiles', 'web'))
+    return manifest?.dsh?.profile?.bundles ?? []
+  }
+
+  /** The hub profile's dependency specs; an unreadable profile contributes none. */
+  private hubProfileDependencies(): Record<string, string> {
+    const dependencies: Record<string, string> = {}
+    for (const [name, spec] of Object.entries(readProfileManifestSafe(join(this.hubHome, 'profiles', 'web'))?.dependencies ?? {})) {
+      if (typeof spec === 'string') dependencies[name] = spec
+    }
+    return dependencies
+  }
+
   /** Install one profile's dependencies in place. */
   private async runPnpmInstall(profileDir: string): Promise<void> {
+    this.options.logger.warn(`dsh-login: installing a user environment in ${profileDir}`)
     await new Promise<void>((resolveInstall, rejectInstall) => {
       const child = spawn('pnpm', ['install', '--reporter=silent'], { cwd: profileDir, stdio: ['ignore', 'pipe', 'pipe'] })
       let stderr = ''
@@ -906,7 +997,7 @@ export class InstanceManager {
   /** Spawn the detached instance process. @returns its pid. */
   private async spawn(username: string, dir: string, port: number, account: OsIdentity | undefined): Promise<number> {
     const log = await open(join(dir, 'web.log'), 'a')
-    const vector = instanceLaunchVector(this.checkout)
+    const vector = instanceLaunchVector()
     const bindHost = this.bindHost
     const maxOldSpaceMb = this.options.settings.maxOldSpaceMb
     const nodeArgs = [

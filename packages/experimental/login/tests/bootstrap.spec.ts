@@ -8,7 +8,7 @@ import { isIpv4, ipv4InCidrs, parseCidr, parseCidrList } from '../src/cidr.ts'
 import { isUsername, loadLoginConfig, normalizeLoginConfig } from '../src/config.ts'
 import { resolveAdminState } from '../src/bootstrap.ts'
 import { SqliteStore } from '../src/store.ts'
-import { InstanceManager } from '../src/instances.ts'
+import { InstanceManager, instanceLaunchVector } from '../src/instances.ts'
 import { DEFAULT_INSTANCES } from '../src/config.ts'
 
 const roots: string[] = []
@@ -62,6 +62,39 @@ describe('instance address', () => {
       signingSecret: () => undefined,
     })
     expect(manager.instanceHost()).toBe('127.0.0.1')
+  })
+})
+
+describe('instance launch', () => {
+  it('resolves a relative hub entry against the hub, not the tenant home', () => {
+    // The launcher names the script relatively (`apps/cli/src/bin.ts`), and the
+    // instance runs in the tenant's home. Resolving it there sends the child to
+    // a path that does not exist, and the instance dies before it serves.
+    const savedArgv1 = process.argv[1]
+    const savedCwd = process.cwd()
+    try {
+      process.chdir('/stp-harness')
+      process.argv[1] = 'apps/cli/src/bin.ts'
+      const vector = instanceLaunchVector()
+      expect(vector.entry).toBe('/stp-harness/apps/cli/src/bin.ts')
+      expect(vector.execArgv).toEqual(['--import', '/stp-harness/node_modules/tsx/dist/esm/index.mjs'])
+      expect(vector.env['TSX_TSCONFIG_PATH']).toBe('/stp-harness/tsconfig.json')
+    } finally {
+      process.chdir(savedCwd)
+      if (savedArgv1 === undefined) delete process.argv[1]
+      else process.argv[1] = savedArgv1
+    }
+  })
+
+  it('resolves a built entry beside this checkout too', () => {
+    const savedArgv1 = process.argv[1]
+    try {
+      process.argv[1] = '/stp-harness/apps/cli/bin.js'
+      expect(instanceLaunchVector()).toEqual({ entry: '/stp-harness/apps/cli/bin.js', execArgv: [], env: {} })
+    } finally {
+      if (savedArgv1 === undefined) delete process.argv[1]
+      else process.argv[1] = savedArgv1
+    }
   })
 })
 

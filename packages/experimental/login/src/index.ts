@@ -534,7 +534,7 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
       })
     }
     const port = hubPort()
-    managerInstance.setHub(port, cfg.instances.hubBase !== '' ? cfg.instances.hubBase : deriveHubBase('', port))
+    managerInstance.setHub(port, cfg.instances.hubBase !== '' ? cfg.instances.hubBase : deriveHubBase('', port, hubBindHost()))
     return managerInstance
   }
 
@@ -1023,6 +1023,24 @@ function mountInstanceGate(ctx: Context, cfg: InstanceConfig): void {
   let innerSecret: Buffer | undefined
   const consumed = new Map<string, number>()
 
+  // The signing secret every check below needs: without it no cookie or handoff
+  // token can verify, and the gate would refuse the visitor it just admitted.
+  // It is read once, and every request path awaits the same read.
+  let secretReady: Promise<void> | undefined
+  const ensureSecret = (): Promise<void> => {
+    if (innerSecret !== undefined) return Promise.resolve()
+    secretReady ??= readInnerSecret(ctx.credentials)
+      .then((secret) => {
+        if (secret !== undefined) innerSecret = secret
+        else ctx.logger.error('dsh-login: this instance has no browser-session secret; it cannot accept a hub handoff')
+      })
+      .catch((error: unknown) => {
+        ctx.logger.error(`dsh-login: reading the browser-session secret failed: ${error instanceof Error ? error.message : String(error)}`)
+      })
+      .finally(() => { secretReady = undefined })
+    return secretReady
+  }
+
   /** The identity of this deployment, so the hub can tell which home a port serves. */
   const identity = (() => {
     const home = dshHomeOf()
@@ -1097,7 +1115,8 @@ function mountInstanceGate(ctx: Context, cfg: InstanceConfig): void {
    * Verify a handoff token and convert it into this gate's long-lived cookie.
    * The token is a one-shot minting authorization and never becomes a cookie.
    */
-  const handleHandoff = (req: IncomingMessage, res: ServerResponse): void => {
+  const handleHandoff = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    await ensureSecret()
     let url: URL
     try {
       url = new URL(req.url ?? '/', 'http://x')
@@ -1107,10 +1126,11 @@ function mountInstanceGate(ctx: Context, cfg: InstanceConfig): void {
       return
     }
     const authority = requestAuthority(req.headers.host)
-    const accepted = innerSecret !== undefined && authority !== undefined
-      && url.searchParams.getAll('handoff').some(value => verifyInnerCookie(value, innerSecret, authority, INNER_MAX_AGE_MS)
+    const secret = innerSecret
+    const accepted = secret !== undefined && authority !== undefined
+      && url.searchParams.getAll('handoff').some(value => verifyInnerCookie(value, secret, authority, INNER_MAX_AGE_MS)
         && isShortLived(value) && !handoffSeen(value))
-    if (!accepted || innerSecret === undefined || authority === undefined) {
+    if (!accepted || secret === undefined || authority === undefined) {
       res.writeHead(302, { location: hubLoginUrl(req), 'cache-control': 'no-store' })
       res.end()
       return
@@ -1120,7 +1140,7 @@ function mountInstanceGate(ctx: Context, cfg: InstanceConfig): void {
     const search = clean.toString()
     res.writeHead(303, {
       location: search === '' ? url.pathname : `${url.pathname}?${search}`,
-      'set-cookie': innerCookieHeader(mintInnerCookie(innerSecret, authority, INNER_MAX_AGE_DAYS)),
+      'set-cookie': innerCookieHeader(mintInnerCookie(secret, authority, INNER_MAX_AGE_DAYS)),
       'referrer-policy': 'no-referrer',
       'cache-control': 'no-store',
     })
@@ -1151,13 +1171,15 @@ function mountInstanceGate(ctx: Context, cfg: InstanceConfig): void {
     },
   })
 
+  // The first request may be the handoff itself, and `decide` runs synchronously.
+  void ensureSecret()
   ctx.effect(() => installServerGate(
     serverOf(ctx),
     decide,
     () => undefined,
     (req, res) => {
       if (decide(req).reason !== 'handoff') return false
-      handleHandoff(req, res)
+      void handleHandoff(req, res)
       return true
     },
   ), 'dsh-login: instance gate')

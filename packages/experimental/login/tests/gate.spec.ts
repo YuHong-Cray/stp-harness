@@ -15,6 +15,7 @@ import Include from '@deepseek-ai/cordis-plugin-include'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
 import * as Login from '../src/index.ts'
 import { handoffTarget, instanceAuthority } from '../src/index.ts'
+import { innerCookieName, mintHandoffToken } from '../src/inner.ts'
 
 const roots: string[] = []
 afterEach(() => {
@@ -156,6 +157,38 @@ describe('instance handoff', () => {
     const authority = instanceAuthority('127.0.0.1', 3113)
     expect(handoffTarget(authority, 'http://127.0.0.1:3113/chat?handoff=old')).toBe('http://127.0.0.1:3113/chat')
     expect(handoffTarget(authority, 'https://dsh.example/session')).toBe('https://dsh.example/session')
+  })
+})
+
+describe('instance gate', () => {
+  it('accepts a hub handoff and keeps the visitor signed in', { timeout: 60_000 }, async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-login-home-'))
+    roots.push(home)
+    process.env['DSH_HOME'] = home
+    const secret = Buffer.alloc(32, 7).toString('base64url')
+    // An instance-mode deployment: no store, and the hub's handoff is the only
+    // credential. Without the signing secret every token is rejected and the
+    // visitor loops back to the hub login page.
+    writeFileSync(join(home, 'dsh-login.json'), JSON.stringify({
+      instance: true, port: 0, hubBase: 'http://127.0.0.1:3080/', handoffTtlSec: 600,
+    }))
+    const ctx = await boot(home, secret)
+    try {
+      const port = ctx.webServer.port ?? 0
+      const authority = `127.0.0.1:${String(port)}`
+      const handoff = mintHandoffToken(Buffer.from(secret, 'base64url'), authority, 600)
+      const response = await waitFor(port, `/?handoff=${encodeURIComponent(handoff.value)}`)
+      expect(response.status).toBe(303)
+      const cookie = response.headers.getSetCookie().join(';')
+      expect(cookie).toContain(innerCookieName(authority))
+      // The issued cookie now passes the gate on its own.
+      const page = await fetch(`http://127.0.0.1:${String(port)}/`, {
+        redirect: 'manual', headers: { cookie: cookie.split(';')[0] ?? '' },
+      })
+      expect(page.status).not.toBe(303)
+    } finally {
+      await ctx.fiber.dispose()
+    }
   })
 })
 
