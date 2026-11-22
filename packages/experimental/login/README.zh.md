@@ -108,6 +108,7 @@ pnpm dsh web --no-open
 <a id="known-limitations-and-deferred-work"></a>
 
 - 按用户实例隔离（`instances.isolation: "uid"`）要求 hub 以 root 运行，且实例根目录可被租户账号穿越；`instances.isolation: "none"` 保留旧的单身份实例，仅供开发。
+- 按用户实例仅支持 POSIX：Windows 上的 hub 会拒绝创建实例并说明此处只支持管理员，因为其依赖的隔离属于 Linux/macOS 的账号与进程模型。
 - 首次登录会触发租户的 `pnpm install`，该次登录需要等待安装完成。
 - 个人实例只继承共享的浏览器会话密钥，不继承任何提供方凭据；每个用户自行配置模型访问。
 - 退回机制避免部署被坏掉的门禁锁死，代价是账号库持续不可达时，白名单网络内的应用会一直敞开，直到修复为止。

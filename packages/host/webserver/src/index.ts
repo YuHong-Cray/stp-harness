@@ -14,6 +14,7 @@ import { createServer } from 'node:http'
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse, Server } from 'node:http'
 import { createServer as createSecureServer } from 'node:https'
 import { isIP, type AddressInfo } from 'node:net'
+import { networkInterfaces } from 'node:os'
 import { resolve } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { Context, Service } from '@deepseek-ai/cordis'
@@ -176,6 +177,46 @@ function parseIpLiteral(host: string): ipaddr.IPv4 | ipaddr.IPv6 | undefined {
 /** Rejection for a bind address that is no concrete IP literal. */
 function notLiteralError(value: string): Error {
   return new Error(`webserver: host ${JSON.stringify(value)} is not a concrete IPv4 or IPv6 address literal`)
+}
+
+/** The `code` Node's listener reports for a failed bind. */
+function socketErrorCode(error: unknown): string | undefined {
+  const code: unknown = (error as { code?: unknown } | null)?.code
+  return typeof code === 'string' ? code : undefined
+}
+
+/**
+ * Explain a failed bind. The listener's own error names the address but not
+ * why it is unavailable; a deployment that carries an address from another
+ * machine — a profile copied between hosts, or a DHCP lease that moved — reads
+ * as a silent startup failure without this, because the cause is the
+ * configuration every later start repeats.
+ * @param host - the configured bind address.
+ * @param port - the configured port.
+ * @param error - the listener's error, or any other failure the bind raised.
+ * @returns the error to report, with the address's local availability and the
+ *   configuration that states it.
+ */
+function bindFailure(host: string, port: number, error: unknown): Error {
+  const code = socketErrorCode(error)
+  if (code !== 'EADDRNOTAVAIL') return error instanceof Error ? error : new Error(String(error))
+  const state = interfaceAddresses().some(entry => entry.address === host)
+    ? 'another process bound it first'
+    : 'no interface of this machine holds it'
+  return new Error(
+    `webserver: cannot bind ${host}:${String(port)} (${code}); ${state}. `
+    + 'A loopback address (127.0.0.1) works on every machine: set the webserver row\'s host to it in '
+    + 'the profile\'s cordis.patch.yml, pass --host for one run, or choose an address this machine holds.',
+    { cause: error },
+  )
+}
+
+/**
+ * Every address of this machine's interfaces.
+ * @returns the addresses, including loopback and IPv6 forms.
+ */
+function interfaceAddresses(): { address: string }[] {
+  return Object.values(networkInterfaces()).flat().flatMap(entries => entries ?? [])
 }
 
 /** ipaddr's IPv4 unspecified range covers all of 0/8; only the all-zero address binds every interface. */
@@ -638,6 +679,8 @@ export class WebServer extends Service {
           this.listenedPort = (this.server.address() as AddressInfo).port
           resolve()
         })
+      }).catch((error: unknown) => {
+        throw bindFailure(this.config.host, this.config.port, error)
       })
 
       // Node does not include upgraded sockets in closeAllConnections(), and a TLS

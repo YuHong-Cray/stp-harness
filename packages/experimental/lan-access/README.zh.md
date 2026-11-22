@@ -30,7 +30,9 @@ kind: "package-bundle"
 pnpm dsh plugin --profile web add @deepseek-ai/dsh-lan-access
 ```
 
-安装步骤随 `dsh plugin add` 一起执行（手工安装后也可以调用 `@deepseek-ai/dsh-lan-access/install` 的 `installBindHost`）：读取 profile 的 `cordis.patch.yml`，把 `webserver` 行的 `host` 换成本机的局域网地址并写回文件。profile 里已经写了具体地址时保留该地址；不是本机网卡上的地址会被拒绝。文件其余内容（包括 `!!js` 表达式）保持不变。
+安装步骤随 `dsh plugin add` 一起执行（手工安装后也可以调用 `@deepseek-ai/dsh-lan-access/install` 的 `install`）：读取 profile 的 `cordis.patch.yml`，把 `webserver` 行的 `host` 换成你指定的地址；没有指定时写 `127.0.0.1`——profile 会在机器之间复制，因此该步骤不会记录写它的那台机器恰好持有的网卡地址。profile 里已经写了具体地址时保留该地址；指定的地址若在本机不存在则会被拒绝。文件其余内容（包括 `!!js` 表达式）保持不变。需要局域网地址时，直接修改 profile 补丁里的 `host` 值，安装步骤会保留它。
+
+profile 被复制到网卡地址不同的另一台机器时绑定会失败，此时服务端会报告该地址、错误码，以及本机没有任何网卡持有该地址。
 
 随后启动应用，并从网络中的另一台机器打开打印出的 URL：
 

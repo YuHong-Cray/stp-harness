@@ -54,7 +54,7 @@ describe('lan bind address', () => {
     expect(() => installBindHost(patch, '203.0.113.9')).toThrow(/not an address of this machine/)
   })
 
-  it('binds the address the deployment states, else the detected one', () => {
+  it('binds the address the deployment states, else the loopback', () => {
     const dir = mkdtempSync(join(tmpdir(), 'lan-access-install-'))
     roots.push(dir)
     const patch = join(dir, 'cordis.patch.yml')
@@ -63,10 +63,15 @@ describe('lan bind address', () => {
     expect(lan).toBeDefined()
     // A stated address is written as given.
     expect(install(patch, lan)).toEqual({ address: lan, changed: true })
-    // The wildcard the layer names is replaced by the detected address.
+    // Without a stated address the wildcard becomes the loopback: a profile is
+    // copied between machines, so the install never records this machine's
+    // interface unless the deployment asked for it.
     writeFileSync(patch, "- id: webserver\n  config:\n    host: '0.0.0.0'\n")
-    expect(install(patch)).toEqual({ address: lan, changed: true })
-    // An address the profile already names wins over a stated one.
-    expect(install(patch, lan)).toEqual({ address: lan, changed: false })
+    expect(install(patch)).toEqual({ address: '127.0.0.1', changed: true })
+    writeFileSync(patch, '- id: webserver\n  config:\n    port: 3080\n')
+    expect(install(patch)).toEqual({ address: '127.0.0.1', changed: true })
+    // An address the profile already names wins over the default.
+    expect(install(patch)).toEqual({ address: '127.0.0.1', changed: false })
+    expect(install(patch, lan)).toEqual({ address: '127.0.0.1', changed: false })
   })
 })

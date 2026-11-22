@@ -13,7 +13,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { once } from 'node:events'
 import { Agent, request as httpsRequest } from 'node:https'
 import { connect, createServer as createTcpServer, type AddressInfo } from 'node:net'
-import { tmpdir } from 'node:os'
+import { networkInterfaces, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { pathToFileURL } from 'node:url'
@@ -987,6 +987,24 @@ describe('real Loader composition', () => {
       holder.close()
       await closed
     }
+  })
+
+  it('names an unavailable bind address as a configuration problem', { timeout: 60_000 }, async () => {
+    // A profile copied from another machine states an address this host does
+    // not hold; the reported failure has to say so, because every later start
+    // repeats the same configured address until the operator edits it.
+    const unavailable = '192.0.2.7'
+    expect(Object.values(networkInterfaces()).flat().flatMap(entries => entries ?? [])
+      .some(entry => entry.address === unavailable)).toBe(false)
+    const denied = await loadComposition(0, false, unavailable)
+    const fiber = webserverFiber(denied)
+    expect(fiber?.state).toBe(FiberState.FAILED)
+    if (fiber === undefined) throw new Error('webserver row is missing from the composition')
+    const failure = await fiber.await().then(() => '', (error: unknown) => error instanceof Error ? error.message : String(error))
+    expect(failure).toContain(`webserver: cannot bind ${unavailable}:0 (EADDRNOTAVAIL)`)
+    expect(failure).toContain('no interface of this machine holds it')
+    expect(failure).toContain('127.0.0.1')
+    expect(failure).toContain('cordis.patch.yml')
   })
 
   it('reaches teardown quiescence for upgraded, idle, and handshaking TLS sockets', { timeout: 60_000 }, async () => {

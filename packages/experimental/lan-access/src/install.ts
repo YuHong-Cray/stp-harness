@@ -17,7 +17,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import jsYaml from 'js-yaml'
-import { assertConcreteHost, isWildcardAddress, pickLanAddress } from './address.ts'
+import { assertConcreteHost, isWildcardAddress } from './address.ts'
 
 /** The row this step binds; the composition's own webserver row. */
 export const WEBSERVER_ID = 'webserver'
@@ -135,26 +135,29 @@ export function installBindHost(
   return { address, changed }
 }
 
+/** The address a profile binds when the deployment has not chosen one. */
+export const LOOPBACK_HOST = '127.0.0.1'
+
 /**
- * The install step a profile runs when this bundle is added: bind the profile's
- * `webserver` row to the deployment's own address (`stated`), else to the LAN
- * address detected on this machine.
+ * The install step a profile runs when this bundle is added: replace the
+ * `webserver` row's host with the address the deployment chose.
  *
- * The wildcard the profile's layer names cannot boot, so a profile with no
- * concrete host is always rewritten; a profile that already names one keeps it.
- * @param patchPath - the profile's `cordis.patch.yml`.
+ * A profile is deployment-local state that outlives the machine that wrote it,
+ * so this step never records an address nobody asked for. A wildcard, which the
+ * web server refuses, is replaced by the loopback — the address every machine
+ * has — and an address the profile already names is kept. Choosing a LAN
+ * address is the deployment's own decision, made visible as `stated`/
+ * `dsh web --host`.
+ * @param patchPath - the profile's `cordis.patch.yml`, whose host is replaced.
  * @param stated - the address the deployment chose, when it has one.
- * @param interfaces - the interface table used to detect and validate the address.
+ * @param interfaces - the interface table used to validate a stated address.
  * @returns the bound address and whether the file changed.
- * @throws when the file is not a patch list, has no webserver row, or the
+ * @throws when the file is not a patch list, has no webserver row, or a stated
  *   address is not one of this machine's interfaces.
  */
 export function install(patchPath: string, stated?: string, interfaces = networkInterfaces()): BindResult {
-  const detected = stated !== undefined && stated !== '' ? stated : pickLanAddress(interfaces)
-  if (detected === undefined) {
-    throw new Error('lan-access: this machine has no LAN interface to bind; bind one address in the profile\'s webserver row')
-  }
-  return installBindHost(patchPath, detected, interfaces)
+  const address = stated !== undefined && stated !== '' ? stated : LOOPBACK_HOST
+  return installBindHost(patchPath, address, interfaces)
 }
 
 /**

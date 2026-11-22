@@ -4628,10 +4628,17 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['before `listen` binds a port, or when the bind address has no URL form.'],
       },
       {
+        signature: 'httpServer(): Server',
+        description: 'The HTTP listener this server bound.',
+        parameters: [],
+        returns: 'the server; it is bound from activation, so a composed row can gate it.',
+      },
+      {
         signature: 'register(route: WebRoute | WebResourceRoute): () => void',
-        description: 'Register a named route. Duplicate (kind, path) throws — route patterns are a composition-level contract, so a collision is a misconfiguration.',
-        parameters: [{ name: 'route', description: 'kind, path, and the owning handler or resource.' }],
-        returns: 'the disposer removing the route.',
+        description: 'Register one response route, which must not repeat an existing path.',
+        parameters: [{ name: 'route', description: 'the exact path or prefix, and the handler that owns the response.' }],
+        returns: 'the disposer that removes the route.',
+        throws: ['when another route already owns the path.'],
       },
       {
         signature: 'registerUpgrade(route: WebUpgradeRoute): () => void',

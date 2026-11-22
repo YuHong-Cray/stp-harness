@@ -347,14 +347,28 @@ export async function findBlockingAncestor(target: string): Promise<string | und
  * The hub's own CLI launch vector, mirrored for per-user instances: an
  * artifact-plane hub spawns artifact-plane instances, and a source-plane (tsx)
  * hub spawns source-plane instances with the same loader and tsconfig paths.
- * @param checkout - the DSH checkout owning `apps/cli`.
+ *
+ * The running hub names its own install: the entry file is read from this
+ * process, and a configured `checkout` only contributes the tsx loader and
+ * tsconfig directory. That keeps a profile portable — `checkout` defaults to
+ * the directory this package was compiled in, which is a build-machine path in
+ * a published bundle.
+ * @param checkout - the checkout that owns `apps/cli`, for the source-plane loader.
  * @returns the entry file, loader flags, and extra child environment.
+ * @throws when this process is neither the `bin.ts` source entry nor the
+ *   `bin.js` built entry, so no hub executable can be found.
  */
 export function instanceLaunchVector(checkout: string): { entry: string; execArgv: string[]; env: Record<string, string> } {
   const hubEntry = process.argv[1] === undefined ? undefined : resolve(process.argv[1])
   const cliEntry = (suffix: string): boolean => hubEntry !== undefined
     && hubEntry.endsWith(`${sep}${suffix}`)
     && hubEntry.includes(`${sep}apps${sep}cli${sep}`)
+  if (!cliEntry('bin.ts') && !cliEntry('bin.js')) {
+    throw new Error(
+      'dsh-login: this process does not run a dsh CLI entry (apps/cli/bin.ts or apps/cli/bin.js), so it cannot start '
+      + 'a per-user instance; start the hub with the dsh launcher',
+    )
+  }
   if (cliEntry('bin.ts') && hubEntry !== undefined) {
     return {
       entry: hubEntry,
@@ -362,11 +376,9 @@ export function instanceLaunchVector(checkout: string): { entry: string; execArg
       env: { TSX_TSCONFIG_PATH: join(checkout, 'tsconfig.json') },
     }
   }
-  return {
-    entry: cliEntry('bin.js') && hubEntry !== undefined ? hubEntry : join(checkout, 'apps', 'cli', 'lib', 'bin.js'),
-    execArgv: [],
-    env: {},
-  }
+  // A `bin.js` hub has already proved the entry above; any other launch is refused there.
+  if (hubEntry === undefined) throw new Error('dsh-login: this process has no script entry to mirror')
+  return { entry: hubEntry, execArgv: [], env: {} }
 }
 
 /**
@@ -708,6 +720,12 @@ export class InstanceManager {
    */
   private async prepareTenantHome(username: string, dir: string): Promise<{ osUser: string; uid: number; gid: number } | undefined> {
     if (!this.isolationEnabled()) return undefined
+    if (process.platform !== 'linux' && process.platform !== 'darwin') {
+      throw new Error(
+        `dsh-login: per-user instances need POSIX accounts and process isolation, which this host (${process.platform}) `
+        + 'does not provide; register administrators only, or run the hub on Linux or macOS',
+      )
+    }
     if (typeof process.getuid === 'function' && process.getuid() !== 0) {
       throw new Error('dsh-login: instances.isolation "uid" requires the hub to run as root')
     }

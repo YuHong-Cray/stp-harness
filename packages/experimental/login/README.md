@@ -106,6 +106,7 @@ None: admission changes no message. A new instance holds its own cache, and a hu
 ## Known Limitations and Deferred Work
 
 - The per-user instance isolation (`instances.isolation: "uid"`) needs the hub to run as root and an instances root that the tenant accounts can traverse; `instances.isolation: "none"` keeps the legacy single-identity instances and is for development only.
+- Per-user instances are POSIX-only: a Windows hub refuses to provision one and reports that administrators only are supported there, because the isolation it relies on is a Linux or macOS account and process model.
 - Provisioning starts a tenant's `pnpm install` on first sign-in; that first sign-in waits for it.
 - A user's personal instance inherits only the shared browser-session secret, no provider credentials; each user configures their own model access.
 - The fallback keeps a broken gate from locking a deployment out, so a store that stays unreachable leaves the app open to the allowlisted network until it is fixed.

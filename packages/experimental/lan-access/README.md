@@ -30,7 +30,9 @@ Install the bundle into a profile:
 pnpm dsh plugin --profile web add @deepseek-ai/dsh-lan-access
 ```
 
-The install step runs as part of `dsh plugin add` (or after a manual install, by calling `installBindHost` from `@deepseek-ai/dsh-lan-access/install`): it reads the profile's `cordis.patch.yml`, replaces the `webserver` row's `host` with this machine's LAN address, and rewrites the file. A profile that already names a concrete host keeps it; an address that is not on one of this machine's interfaces is refused. The rest of the file is preserved, including `!!js` expressions.
+The install step runs as part of `dsh plugin add` (or after a manual install, by calling `install` from `@deepseek-ai/dsh-lan-access/install`): it reads the profile's `cordis.patch.yml` and replaces the `webserver` row's `host` with the address you state, or with `127.0.0.1` when you state none — a profile is copied between machines, so this step never records an interface the machine that wrote it happened to hold. A profile that already names a concrete address keeps it; a stated address that this machine does not hold is refused. The rest of the file is preserved, including `!!js` expressions. State a LAN address when you want one:
+
+Select this machine's LAN address by editing the `host` value in the profile patch; the install step keeps whatever address the profile names. A profile copied to another machine whose interfaces differ fails to bind, and the server then reports the address, the error, and that no interface of that machine holds it.
 
 Then start the app and open the printed URL from another machine on the network:
 

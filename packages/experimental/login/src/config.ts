@@ -116,10 +116,11 @@ export const DEFAULT_INSTANCES: InstanceSettings = {
   root: '/srv/dsh-users',
   portBase: 3100,
   /**
-   * The install that starts per-user instances. It follows this package's own
-   * location (`packages/experimental/login/<src|lib>/…`), so a source checkout
-   * spawns source-plane instances and an installed package spawns instances
-   * from the installation it belongs to.
+   * The checkout that owns `apps/cli`, read only for the tsx loader and tsconfig
+   * of a source-plane hub. It defaults to the directory this package was
+   * compiled in — the checkout for a source run, and the build machine's path in
+   * a published bundle. An artifact-plane hub needs no value here: an instance
+   * mirrors the CLI entry the hub is already running.
    */
   checkout: resolve(import.meta.dirname, '..', '..', '..', '..'),
   hubBase: '',
