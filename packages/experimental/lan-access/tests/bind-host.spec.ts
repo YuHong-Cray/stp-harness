@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { isWildcardAddress, pickLanAddress } from '../src/address.ts'
-import { install, installBindHost, parsePatchRows } from '../src/install.ts'
+import { install, installBindHost, parsePatchRows, unavailableHostFallback } from '../src/install.ts'
 
 const roots: string[] = []
 afterEach(() => {
@@ -73,5 +73,27 @@ describe('lan bind address', () => {
     // An address the profile already names wins over the default.
     expect(install(patch)).toEqual({ address: '127.0.0.1', changed: false })
     expect(install(patch, lan)).toEqual({ address: '127.0.0.1', changed: false })
+  })
+
+  it('replaces an address this machine does not hold with the loopback', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lan-access-foreign-'))
+    roots.push(dir)
+    const patch = join(dir, 'cordis.patch.yml')
+    const foreign = '172.19.1.100'
+    writeFileSync(patch, `- id: webserver\n  config:\n    host: '${foreign}'\n    port: 3080\n`)
+    // A profile copied from another machine names its address; this machine
+    // cannot bind it, so the step leaves a profile that boots.
+    const interfaces = { lo: [{ address: '127.0.0.1', family: 'IPv4' as const, internal: true, netmask: '255.0.0.0', mac: '00:00:00:00:00:00', cidr: '127.0.0.1/8' }] }
+    expect(install(patch, undefined, interfaces)).toEqual({ address: '127.0.0.1', changed: true })
+    expect(parsePatchRows(readFileSync(patch, 'utf8'))[0]?.config).toMatchObject({ host: '127.0.0.1', port: 3080 })
+    // The same address on the machine that owns it is kept, loopback included.
+    const owning = {
+      lo: [{ address: '127.0.0.1', family: 'IPv4' as const, internal: true, netmask: '255.0.0.0', mac: '00:00:00:00:00:00', cidr: '127.0.0.1/8' }],
+      eth0: [{ address: foreign, family: 'IPv4' as const, internal: false, netmask: '255.255.0.0', mac: '00:00:00:00:00:00', cidr: `${foreign}/16` }],
+    }
+    writeFileSync(patch, `- id: webserver\n  config:\n    host: '${foreign}'\n    port: 3080\n`)
+    expect(install(patch, undefined, owning)).toEqual({ address: foreign, changed: false })
+    // A stated address is always one of this machine's, per the same rule.
+    expect(unavailableHostFallback(foreign, interfaces)).toBe('127.0.0.1')
   })
 })

@@ -19,6 +19,13 @@
  *    layout for viewports up to 820px, ported from hchao3335-maker/dsh-lan-gate
  *    (MIT License) and keyed on the stable `data-*` attributes the client emits.
  *
+ * The two jobs join at one failure: a profile copied from another machine names
+ * a bind address this machine does not hold, and the web server fails the
+ * launch before any plugin mounts. The bundle therefore also watches the
+ * `webServer` row's own bind result — the address it is about to serve — and
+ * reports a replacement the deployment can apply, since the configuration is
+ * already composed by the time this row runs.
+ *
  * This package is experimental: it opens the GUI to the local network, so it is
  * only for trusted networks. Add `@deepseek-ai/dsh-login` when the network is
  * not fully trusted.
@@ -27,6 +34,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { IndexInjection } from '@deepseek-ai/dsh-host-webserver'
+import { unavailableHostFallback } from './install.ts'
 import { contributeIndexRows } from './rows.ts'
 
 /** Stable Cordis plugin name. */
@@ -50,4 +58,13 @@ export function apply(ctx: Context, config: Config = {}): void {
   ctx.on('webserver/index-inject', (table: IndexInjection[]) => {
     contributeIndexRows(table, config)
   })
+  const host = ctx.webServer.bindHost()
+  const fallback = unavailableHostFallback(host)
+  if (fallback === undefined) return
+  // The webserver row owns the bind failure; this names the address the profile
+  // carried from another machine and the one that boots here.
+  ctx.logger.warn(
+    `lan-access: this machine does not hold ${host}, so the webserver row fails its bind. `
+    + `Set its host to ${fallback} in the profile's cordis.patch.yml.`,
+  )
 }

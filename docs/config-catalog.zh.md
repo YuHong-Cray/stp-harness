@@ -1987,7 +1987,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-lan-access`
 
 - `inject`: `webServer`
-- `source`: [`packages/experimental/lan-access/src/index.ts:39`](../packages/experimental/lan-access/src/index.ts)
+- `source`: [`packages/experimental/lan-access/src/index.ts:47`](../packages/experimental/lan-access/src/index.ts)
 
 ```ts config-catalog
 /** This row's Cordis configuration. */

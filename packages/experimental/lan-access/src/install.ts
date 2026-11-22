@@ -10,14 +10,15 @@
  *
  * The step takes the profile patch file and writes the file back, keeping every
  * other row untouched. Running it again on an already-resolved profile is a
- * no-op that reports the same address.
+ * no-op that reports the same address, unless that address no longer belongs to
+ * this machine.
  *
  * @module @deepseek-ai/dsh-lan-access/install
  */
 import { readFileSync, writeFileSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import jsYaml from 'js-yaml'
-import { assertConcreteHost, isWildcardAddress } from './address.ts'
+import { assertConcreteHost } from './address.ts'
 
 /** The row this step binds; the composition's own webserver row. */
 export const WEBSERVER_ID = 'webserver'
@@ -75,6 +76,20 @@ export function isLocalAddress(address: string, interfaces = networkInterfaces()
 }
 
 /**
+ * Whether `host` is one of the two unspecified bind targets the web server
+ * refuses.
+ *
+ * The install entry also runs from the plugin manager, which loads this module
+ * under a CommonJS transform; there a function imported from another module of
+ * this package reads as missing, and a guard asking {@link isWildcardAddress}
+ * would silently treat every value as concrete. The rules are two literals, so
+ * this step answers them itself.
+ */
+function wildcardHost(host: string): boolean {
+  return host === '0.0.0.0' || host === '::'
+}
+
+/**
  * The address a profile patch should bind: the profile's own concrete host when
  * it already names one, otherwise this machine's LAN address.
  * @param rows - the profile's patch rows.
@@ -87,7 +102,7 @@ export function resolveBindAddress(rows: readonly Row[], detected: string | unde
   if (row === undefined) return undefined
   const config: unknown = row.config
   const current = typeof config === 'object' && config !== null ? (config as { host?: unknown }).host : undefined
-  if (typeof current === 'string' && current !== '' && !isWildcardAddress(current)) {
+  if (typeof current === 'string' && current !== '' && !wildcardHost(current)) {
     return assertConcreteHost(current, 'lan-access: the profile webserver.host')
   }
   return detected
@@ -124,6 +139,17 @@ export function installBindHost(
   if (address === undefined) {
     throw new Error(`lan-access: ${patchPath} has no ${WEBSERVER_ID} row to bind; install this bundle into a Web profile`)
   }
+  return writeHost(patchPath, rows, address)
+}
+
+/**
+ * Write `address` into the patch rows' webserver row.
+ * @param patchPath - the profile's `cordis.patch.yml`, rewritten only when the host changes.
+ * @param rows - the parsed rows, mutated in place when the host changes.
+ * @param address - the address to bind.
+ * @returns the bound address and whether the file changed.
+ */
+function writeHost(patchPath: string, rows: Row[], address: string): BindResult {
   const row = rows.find(candidate => candidate.id === WEBSERVER_ID)
   if (row === undefined) throw new Error(`lan-access: ${patchPath} lost its ${WEBSERVER_ID} row while reading`)
   const config = typeof row.config === 'object' && row.config !== null ? row.config as Record<string, unknown> : {}
@@ -139,25 +165,57 @@ export function installBindHost(
 export const LOOPBACK_HOST = '127.0.0.1'
 
 /**
+ * The loopback address when `address` names no interface of this machine, or
+ * `undefined` when it binds here.
+ *
+ * A profile is deployment state, so a directory copied from another machine, a
+ * synchronized folder, or a DHCP lease that moved leaves the webserver row
+ * naming an address this machine does not hold, and every later start fails the
+ * bind. The fallback keeps the concrete-address rule — a wildcard would expose
+ * every interface — while leaving a GUI the deployment can open and re-point.
+ *
+ * {@link wildcardHost} answers the wildcard locally, for the reason stated there.
+ * @param address - the concrete address the profile names.
+ * @param interfaces - the interface table used to judge availability.
+ * @returns the loopback address, or `undefined` when the address is available.
+ */
+export function unavailableHostFallback(
+  address: string,
+  interfaces = networkInterfaces(),
+): typeof LOOPBACK_HOST | undefined {
+  if (wildcardHost(address)) return LOOPBACK_HOST
+  return isLocalAddress(address, interfaces) ? undefined : LOOPBACK_HOST
+}
+
+/**
  * The install step a profile runs when this bundle is added: replace the
- * `webserver` row's host with the address the deployment chose.
+ * `webserver` row's host with an address that boots on this machine.
  *
  * A profile is deployment-local state that outlives the machine that wrote it,
- * so this step never records an address nobody asked for. A wildcard, which the
- * web server refuses, is replaced by the loopback — the address every machine
- * has — and an address the profile already names is kept. Choosing a LAN
- * address is the deployment's own decision, made visible as `stated`/
- * `dsh web --host`.
+ * so this step never invents a LAN address on its own. A wildcard, which the web
+ * server refuses, and an address this machine does not hold are replaced by the
+ * loopback — the address every machine has. An available address the profile
+ * already names is kept. Choosing a LAN address is the deployment's own
+ * decision, made visible as `stated`.
  * @param patchPath - the profile's `cordis.patch.yml`, whose host is replaced.
  * @param stated - the address the deployment chose, when it has one.
- * @param interfaces - the interface table used to validate a stated address.
+ * @param interfaces - the interface table used to validate a stated address and
+ *   to judge the address the profile already names.
  * @returns the bound address and whether the file changed.
  * @throws when the file is not a patch list, has no webserver row, or a stated
  *   address is not one of this machine's interfaces.
  */
 export function install(patchPath: string, stated?: string, interfaces = networkInterfaces()): BindResult {
-  const address = stated !== undefined && stated !== '' ? stated : LOOPBACK_HOST
-  return installBindHost(patchPath, address, interfaces)
+  const requested = stated !== undefined && stated !== '' ? stated : LOOPBACK_HOST
+  const rows = parsePatchRows(readFileSync(patchPath, 'utf8'))
+  const named = resolveBindAddress(rows, undefined)
+  const fallback = named === undefined || named === requested
+    ? undefined
+    : unavailableHostFallback(named, interfaces)
+  if (fallback === undefined) return installBindHost(patchPath, requested, interfaces)
+  // The fallback replaces a host that cannot bind here, so it writes the row
+  // directly: `installBindHost` keeps whatever host the profile already names.
+  return writeHost(patchPath, parsePatchRows(readFileSync(patchPath, 'utf8')), fallback)
 }
 
 /**
