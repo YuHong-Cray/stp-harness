@@ -116,6 +116,11 @@ export interface InstanceManagerOptions {
   readonly hubPort: number
   /** The hub's canonical base URL seen by users. */
   readonly hubBase: string
+  /**
+   * The address every instance binds and every redirect to one goes to: the
+   * address the hub itself listens on, resolved once at startup.
+   */
+  readonly bindHost: string
   readonly allowCidrs: readonly string[]
   readonly rejectProxyHeaders: boolean
   /** Extra feature bundles every new user instance ships with. */
@@ -128,6 +133,9 @@ export interface InstanceManagerOptions {
 /**
  * The first non-internal IPv4 address of this host.
  * @returns the address, or `undefined` when the host has no LAN interface.
+ * @deprecated Instances bind the hub's own listen address, not a fresh LAN
+ *   probe; a redirect built from this address names where the hub happens to
+ *   look, not where the instance listens.
  */
 export function lanIp(): string | undefined {
   for (const entries of Object.values(networkInterfaces())) {
@@ -472,6 +480,7 @@ export class InstanceManager {
   private readonly portBase: number
   private readonly checkout: string
   private readonly hubHome: string
+  private readonly bindHost: string
   private hubPort: number
   private hubBase: string
   private readonly options: InstanceManagerOptions
@@ -486,6 +495,7 @@ export class InstanceManager {
     this.hubHome = resolve(options.hubHome)
     this.hubPort = options.hubPort
     this.hubBase = options.hubBase
+    this.bindHost = options.bindHost
     this.reservedPorts.add(options.hubPort)
   }
 
@@ -510,6 +520,14 @@ export class InstanceManager {
       this.reservedPorts.add(port)
     }
     if (hubBase !== '') this.hubBase = hubBase
+  }
+
+  /**
+   * The address every instance listens on.
+   * @returns the address a redirect to an instance names in its authority.
+   */
+  instanceHost(): string {
+    return this.bindHost
   }
 
   /**
@@ -889,7 +907,7 @@ export class InstanceManager {
   private async spawn(username: string, dir: string, port: number, account: OsIdentity | undefined): Promise<number> {
     const log = await open(join(dir, 'web.log'), 'a')
     const vector = instanceLaunchVector(this.checkout)
-    const bindHost = lanIp() ?? '127.0.0.1'
+    const bindHost = this.bindHost
     const maxOldSpaceMb = this.options.settings.maxOldSpaceMb
     const nodeArgs = [
       ...maxOldSpaceMb > 0 ? [`--max-old-space-size=${String(maxOldSpaceMb)}`] : [],

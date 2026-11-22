@@ -109,5 +109,6 @@ None: admission changes no message. A new instance holds its own cache, and a hu
 - Per-user instances are POSIX-only: a Windows hub refuses to provision one and reports that administrators only are supported there, because the isolation it relies on is a Linux or macOS account and process model.
 - Provisioning starts a tenant's `pnpm install` on first sign-in; that first sign-in waits for it.
 - A user's personal instance inherits only the shared browser-session secret, no provider credentials; each user configures their own model access.
+- A personal instance binds the hub's own listen address and the handoff redirect names it, so the two always agree. Point the hub at loopback (`webserver.host: 127.0.0.1`) to keep user sessions on this machine, or at one concrete LAN address to serve them to the network; an instance cannot be reached at an address the hub does not bind.
 - The fallback keeps a broken gate from locking a deployment out, so a store that stays unreachable leaves the app open to the allowlisted network until it is fixed.
 - The fallback removes this gate, not the GUI's own browser-session check: a deployment reached over the network keeps answering 401 to a browser that never held a launch-token cookie, so reopen the URL `dsh web` prints.

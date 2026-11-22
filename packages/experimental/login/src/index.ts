@@ -257,9 +257,37 @@ function safeNext(value: unknown, fallback = '/', allowAbsolute?: (url: URL) => 
   return fallback
 }
 
+/**
+ * The authority a handoff names: the address the instance binds, and its port.
+ * @param host - the address the hub and its instances share.
+ * @param port - the instance's port.
+ * @returns `host:port`.
+ */
+export function instanceAuthority(host: string, port: number): string {
+  return `${host}:${String(port)}`
+}
+
+/**
+ * The page a handoff lands on.
+ * @param authority - the instance's authority, from {@link instanceAuthority}.
+ * @param next - the caller's return path, absolute or relative.
+ * @returns the instance URL, or the caller's own absolute URL without its stale handoff token.
+ */
+export function handoffTarget(authority: string, next: string): string {
+  if (!next.startsWith('http://') && !next.startsWith('https://')) return `http://${authority}${next === '' ? '/' : next}`
+  try {
+    const url = new URL(next)
+    url.searchParams.delete('handoff')
+    return url.toString()
+  } catch {
+    // An unparsable absolute target is kept as the caller wrote it.
+    return next
+  }
+}
+
 /** @param portBase - the instance port base. @returns the absolute-URL predicate for instance ports of this host. */
-function absoluteNextAllowed(portBase: number): (url: URL) => boolean {
-  const hosts = new Set(['127.0.0.1'])
+function absoluteNextAllowed(portBase: number, bindHost: string): (url: URL) => boolean {
+  const hosts = new Set(['127.0.0.1', bindHost])
   const lan = lanIp()
   if (lan !== undefined) hosts.add(lan)
   return (url) => {
@@ -280,14 +308,6 @@ function loginRedirect(req: IncomingMessage): string {
     // The bare login page is always a safe target.
     return LOGIN_PATH
   }
-}
-
-/** @param hostHeader - the Host header. @returns its hostname without port. */
-function hostNoPortOf(hostHeader: string | undefined): string | undefined {
-  const authority = requestAuthority(hostHeader)
-  if (authority === undefined) return undefined
-  const idx = authority.lastIndexOf(':')
-  return idx < 0 ? authority : authority.slice(0, idx)
 }
 
 /** One admission verdict. */
@@ -457,6 +477,14 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
   const knownPorts = new Map<string, number>()
   let managerInstance: InstanceManager | undefined
 
+  /**
+   * The address this hub serves on. Every per-user instance binds it too, so a
+   * redirect names it instead of the browser's Host header: a loopback hub with
+   * a LAN-addressed instance (or the reverse) would otherwise hand the browser
+   * to a port nothing listens on.
+   */
+  const hubBindHost = (): string => ctx.webServer.bindHost()
+
   /** The GUI signing secret, or `undefined` when the host has not written one. */
   const innerSecretOf = (): Buffer | undefined => innerSecret
   let innerSecretPromise: Promise<void> | undefined
@@ -496,6 +524,7 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
         hubBase: '',
         allowCidrs: cfg.allowCidrs,
         rejectProxyHeaders: cfg.rejectProxyHeaders,
+        bindHost: hubBindHost(),
         sharesSharedRefs: false,
         logger: {
           warn: (message) => { ctx.logger.warn(message) },
@@ -540,8 +569,7 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
     const port = knownPorts.get(user)
     if (port === undefined) return { ok: false, reason: 'instance-surface', status: 401, redirect: loginRedirect(req) }
     if (req.method === 'GET' || req.method === 'HEAD') {
-      const hostNoPort = hostNoPortOf(req.headers.host)
-      if (hostNoPort !== undefined) return { ok: false, reason: 'instance-surface', status: 401, redirect: `http://${hostNoPort}:${String(port)}/` }
+      return { ok: false, reason: 'instance-surface', status: 401, redirect: `http://${hubBindHost()}:${String(port)}/` }
     }
     return { ok: false, reason: 'instance-surface', status: 401 }
   }
@@ -618,8 +646,8 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
    * Regular-user handoff: make sure the user's instance is up (provisioning on
    * first use), then redirect to it with a short-lived handoff token.
    */
-  const handoffRedirect = async (req: IncomingMessage, res: ServerResponse, username: string, next: string): Promise<void> => {
-    const hostNoPort = hostNoPortOf(req.headers.host) ?? '127.0.0.1'
+  const handoffRedirect = async (res: ServerResponse, username: string, next: string): Promise<void> => {
+    const hostNoPort = hubBindHost()
     const port = await manager().ensure(username)
     knownPorts.set(username, port)
     if (innerSecret === undefined) await ensureInnerSecret()
@@ -627,19 +655,8 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
       json(res, 503, { error: '内部错误：无法生成登录令牌，请重试' })
       return
     }
-    const authority = `${hostNoPort}:${String(port)}`
-    let target: string
-    if (next.startsWith('http://') || next.startsWith('https://')) {
-      try {
-        const url = new URL(next)
-        url.searchParams.delete('handoff')
-        target = url.toString()
-      } catch {
-        target = next
-      }
-    } else {
-      target = `http://${authority}${next === '' ? '/' : next}`
-    }
+    const authority = instanceAuthority(hostNoPort, port)
+    const target = handoffTarget(authority, next)
     const handoff = mintHandoffToken(innerSecret, authority, HUB_HANDOFF_TTL_SEC)
     const location = `${target}${target.includes('?') ? '&' : '?'}handoff=${encodeURIComponent(handoff.value)}`
     const cookies = [cookieHeader(COOKIE_NAME, sessions.issue(username), cfg.sessionTtlSec)]
@@ -710,7 +727,7 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
       // The audit stamp is best effort and never blocks a verified login.
     })
     clearFallback()
-    const next = safeNext(body['next'], '/', absoluteNextAllowed(cfg.instances.portBase))
+    const next = safeNext(body['next'], '/', absoluteNextAllowed(cfg.instances.portBase, hubBindHost()))
     if (isAdmin(username)) {
       const cookies = await loginCookies(req, username, true)
       if (req.headers['x-dsh-login-json'] === '1') {
@@ -723,7 +740,7 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
       return
     }
     try {
-      await handoffRedirect(req, res, username, next)
+      await handoffRedirect(res, username, next)
     } catch (error) {
       ctx.logger.warn(`dsh-login: instance handoff for ${username} failed: ${String((error as Error).message)}`)
       json(res, 503, { error: `独立环境准备失败：${String((error as Error).message)}` })
@@ -801,7 +818,7 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
     }
     if (newStatus === 'approved') await clearFallback()
     try {
-      await handoffRedirect(req, res, username, safeNext(body['next'], '/', absoluteNextAllowed(cfg.instances.portBase)))
+      await handoffRedirect(res, username, safeNext(body['next'], '/', absoluteNextAllowed(cfg.instances.portBase, hubBindHost())))
     } catch (error) {
       json(res, 503, { error: `独立环境准备失败：${String((error as Error).message)}` })
     }
@@ -824,7 +841,7 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
       const registerOpen = cfg.register === 'open' || adminState.kind === 'admin-missing'
       const firstRun = adminState.kind === 'admin-missing' && adminState.registrable
       html(res, 200, loginPage({
-        next: safeNext(url.searchParams.get('next'), '/', absoluteNextAllowed(cfg.instances.portBase)),
+        next: safeNext(url.searchParams.get('next'), '/', absoluteNextAllowed(cfg.instances.portBase, hubBindHost())),
         registerOpen,
         mode: firstRun || url.searchParams.get('mode') === 'register' ? 'register' : 'login',
         notice: [

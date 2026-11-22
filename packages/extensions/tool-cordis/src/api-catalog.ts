@@ -4634,6 +4634,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the server; it is bound from activation, so a composed row can gate it.',
       },
       {
+        signature: 'bindHost(): string',
+        description: 'The address this server binds.\n\nA row that routes clients elsewhere in the composition — the login gate naming a per-user instance — needs the address the browser can actually reach, which is this one and not the request\'s Host header.',
+        parameters: [],
+        returns: 'the configured bind address.',
+      },
+      {
         signature: 'register(route: WebRoute | WebResourceRoute): () => void',
         description: 'Register one response route, which must not repeat an existing path.',
         parameters: [{ name: 'route', description: 'the exact path or prefix, and the handler that owns the response.' }],

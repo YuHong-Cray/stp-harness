@@ -14,6 +14,7 @@ import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
 import * as Login from '../src/index.ts'
+import { handoffTarget, instanceAuthority } from '../src/index.ts'
 
 const roots: string[] = []
 afterEach(() => {
@@ -21,7 +22,7 @@ afterEach(() => {
 })
 
 /** A deployment with no config yet: the gate deploys its own store. */
-async function boot(home: string): Promise<Context> {
+async function boot(home: string, secret?: string): Promise<Context> {
   mkdirSync(home, { recursive: true })
   const root = mkdtempSync(join(tmpdir(), 'dsh-login-'))
   roots.push(root)
@@ -58,7 +59,10 @@ async function boot(home: string): Promise<Context> {
   await ctx.loader.await()
   // The webserver provides the gate's two services before it binds; the gate
   // row itself mounts directly over it.
-  ctx.provide('credentials', { readRecord: async () => undefined, readRecordSync: () => undefined })
+  ctx.provide('credentials', {
+    readRecord: async () => (secret === undefined ? undefined : { kind: 'grant', payload: { version: 1, secret } }),
+    readRecordSync: () => undefined,
+  })
   const fiber = ctx.plugin(Login)
   await ctx.loader.await()
   for (let i = 0; i < 50 && ctx.webServer.port === undefined; i += 1) await new Promise(resolve => setTimeout(resolve, 100))
@@ -133,6 +137,25 @@ describe('login gate deployment', () => {
     } finally {
       await ctx.fiber.dispose()
     }
+  })
+})
+
+describe('instance handoff', () => {
+  it('targets the address the instances bind for a relative return path', () => {
+    // The hub and every per-user instance share one address. Building the
+    // target from the request's Host header, or from a fresh LAN probe, sends
+    // the browser to a port where the instance is not listening — the login
+    // dead end this pins.
+    const authority = instanceAuthority('127.0.0.1', 3113)
+    expect(handoffTarget(authority, '/')).toBe('http://127.0.0.1:3113/')
+    expect(handoffTarget(authority, '/settings?tab=models')).toBe('http://127.0.0.1:3113/settings?tab=models')
+    expect(handoffTarget(authority, '')).toBe('http://127.0.0.1:3113/')
+  })
+
+  it('keeps an absolute return path on its own origin and drops a stale handoff', () => {
+    const authority = instanceAuthority('127.0.0.1', 3113)
+    expect(handoffTarget(authority, 'http://127.0.0.1:3113/chat?handoff=old')).toBe('http://127.0.0.1:3113/chat')
+    expect(handoffTarget(authority, 'https://dsh.example/session')).toBe('https://dsh.example/session')
   })
 })
 

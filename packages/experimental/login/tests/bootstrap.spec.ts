@@ -8,6 +8,8 @@ import { isIpv4, ipv4InCidrs, parseCidr, parseCidrList } from '../src/cidr.ts'
 import { isUsername, loadLoginConfig, normalizeLoginConfig } from '../src/config.ts'
 import { resolveAdminState } from '../src/bootstrap.ts'
 import { SqliteStore } from '../src/store.ts'
+import { InstanceManager } from '../src/instances.ts'
+import { DEFAULT_INSTANCES } from '../src/config.ts'
 
 const roots: string[] = []
 /** One scratch Harness home. */
@@ -39,6 +41,27 @@ describe('first-run deployment', () => {
     const mysql = normalizeLoginConfig({ db: { host: '10.0.0.2', user: 'u', password: 'p', database: 'd', table: 't' } }, dir)
     expect(mysql.mode === 'hub' && mysql.db).toMatchObject({ driver: 'mysql', host: '10.0.0.2' })
     expect(() => normalizeLoginConfig({ db: { host: '10.0.0.2' } }, dir)).toThrow(/db.user and db.database are required/)
+  })
+})
+
+describe('instance address', () => {
+  it('binds and reports the hub address it was given', () => {
+    // The hub and its instances must agree on one address: a redirect built
+    // from anything else (the browser's Host, or a fresh LAN probe) names a
+    // port where the instance is not listening.
+    const manager = new InstanceManager({
+      settings: { ...DEFAULT_INSTANCES, root: home() },
+      hubHome: home(),
+      hubPort: 3080,
+      hubBase: '',
+      bindHost: '127.0.0.1',
+      allowCidrs: ['127.0.0.1/8'],
+      rejectProxyHeaders: true,
+      sharesSharedRefs: false,
+      logger: { warn: () => {}, error: () => {} },
+      signingSecret: () => undefined,
+    })
+    expect(manager.instanceHost()).toBe('127.0.0.1')
   })
 })
 
