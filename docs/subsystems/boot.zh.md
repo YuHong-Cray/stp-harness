@@ -294,6 +294,12 @@ Manage profile files and apply their declared reload lifecycle.
 @Remote setPluginEnabled(id: PluginEntryId, enabled: boolean): Promise<ChangeResult>
 
 /** Select or remove a bundle layer while retaining installed dependencies.
+ *
+ * A bundle that states a fact in the profile's own patch through an install
+ * step cannot be applied to the running GUI when that step rewrites the file:
+ * for `@deepseek-ai/dsh-lan-access` the rewritten row moves the listener to
+ * another address, which drops the connection carrying this result. Such a
+ * change is saved and reported as restart-required instead.
  * @param name Bundle package name.
  * @param enabled Whether the bundle contributes its patch layer.
  * @returns Persisted and runtime outcomes.

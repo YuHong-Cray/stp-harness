@@ -1,0 +1,16 @@
+# Bilingual-pair consistency record for guide.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/upgrade-guide/v0.2.2-rc.2/lan-access-bind-address/guide.md
+/:
+  en: 7016c8b6256fa85c
+  zh: 9f78786a3a53f4f2
+/lan-access-states-the-bind-address-in-the-profile:
+  en: c51b312826da172f
+  zh: c937889ae5889f76
+/lan-access-states-the-bind-address-in-the-profile/change:
+  en: bbffad77f656c8a5
+  zh: 6f53319d31985d48
+/lan-access-states-the-bind-address-in-the-profile/migration:
+  en: a3a312e60f48a59b
+  zh: 957f43596baffac1

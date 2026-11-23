@@ -92,6 +92,7 @@ async function loadComposition(
   gzip = false,
   host = '127.0.0.1',
   tls?: Partial<TlsConfig> | null,
+  fallbackToLoopback = false,
 ): Promise<Context> {
   const root = await mkdtemp(join(tmpdir(), 'dsh-webserver-loader-'))
   const configPath = join(root, 'cordis.yml')
@@ -100,6 +101,7 @@ async function loadComposition(
     '  config:',
     `    host: '${host}'`,
     `    port: ${String(port)}`,
+    ...(fallbackToLoopback ? ['    fallbackToLoopback: true'] : []),
     ...(tls === undefined
       ? []
       : tls === null
@@ -335,6 +337,7 @@ describe('real Loader composition', () => {
     expect(HttpServer.Config({ host: '127.0.0.1', port: 0 })).toEqual({
       host: '127.0.0.1',
       port: 0,
+      fallbackToLoopback: false,
       compression: 'none',
       compressionLevel: 1,
       compressionThresholdBytes: 1024,
@@ -888,6 +891,7 @@ describe('real Loader composition', () => {
       host: '127.0.0.1',
       port: 0,
       tls,
+      fallbackToLoopback: false,
       compression: 'none',
       compressionLevel: 1,
       compressionThresholdBytes: 1024,
@@ -1005,6 +1009,22 @@ describe('real Loader composition', () => {
     expect(failure).toContain('no interface of this machine holds it')
     expect(failure).toContain('127.0.0.1')
     expect(failure).toContain('cordis.patch.yml')
+  })
+
+  it('serves the loopback when the configured address is unavailable and the row allows it', { timeout: 60_000 }, async () => {
+    // The row states a LAN address once; a moved lease leaves it naming an
+    // address this machine no longer holds. `fallbackToLoopback` keeps the GUI
+    // startable on the one address every machine has, while the origin and the
+    // reachable bind address both report the loopback the socket actually uses.
+    const unavailable = '192.0.2.7'
+    expect(Object.values(networkInterfaces()).flat().flatMap(entries => entries ?? [])
+      .some(entry => entry.address === unavailable)).toBe(false)
+    const loaded = await loadComposition(0, false, unavailable, undefined, true)
+    expect(webserverFiber(loaded)?.state).toBe(FiberState.ACTIVE)
+    const server = loaded.webServer
+    expect(server.host).toBe('127.0.0.1')
+    expect(server.bindHost()).toBe('127.0.0.1')
+    expect(server.getOrigin()).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
   })
 
   it('reaches teardown quiescence for upgraded, idle, and handshaking TLS sockets', { timeout: 60_000 }, async () => {

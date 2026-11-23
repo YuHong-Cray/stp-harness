@@ -129,24 +129,49 @@ async function reconcile(before: ProfileManifest, dir: string, anchor: string, o
 }
 
 /**
- * The concrete address the profile's own patch names for its webserver row.
+ * What a bundle's patch step changed.
  *
- * A deployment that replaced the wildcard bind with one interface did that for
- * the machine it serves. A bundle whose layer states a bind address inherits
- * that choice, so adding the bundle never moves the GUI to another interface.
- * @param dir - the profile directory.
- * @returns the address, or `undefined` when the file or the address is absent or
- *   a wildcard.
+ * A bundle may ship `install` and `uninstall` steps beside its patch layer, for
+ * a fact a patch cannot resolve: `@deepseek-ai/dsh-lan-access` states one
+ * concrete bind address in the profile's own `cordis.patch.yml`, because an
+ * address shipped in a layer outlives the machine that wrote it.
  */
-function profileBindHost(dir: string): string | undefined {
-  const path = join(dir, PROFILE_PATCH_FILENAME)
-  if (!existsSync(path)) return undefined
-  for (const row of loadOverlayPatches('dsh', path)) {
-    if (row.id !== 'webserver') continue
-    const host = (row.config as { host?: unknown } | undefined)?.host
-    if (typeof host === 'string' && host !== '' && host !== '0.0.0.0' && host !== '::') return host
+export interface BundleStepResult {
+  /** The address the step stated in the profile, when it names one. */
+  readonly address?: string
+  /** Whether the step rewrote the profile's patch file. */
+  readonly changed: boolean
+}
+
+/**
+ * Run one patch step a bundle package ships, when it ships that step.
+ *
+ * The step module is the package's own `./install` export, resolved from the
+ * bundle directory. Enabling, disabling, and installing a bundle all reach it
+ * here, so the profile never carries a bundle layer whose install step has not
+ * run.
+ * @param name - the bundle package name.
+ * @param dir - the profile directory the step rewrites.
+ * @param anchor - the installation manifest used for resolution.
+ * @param step - which step to run.
+ * @returns what the step changed, or `undefined` when the package ships no such step.
+ */
+export async function runBundleStep(
+  name: string, dir: string, anchor: string, step: 'install' | 'uninstall',
+): Promise<BundleStepResult | undefined> {
+  let packageDir: string
+  try {
+    packageDir = resolveBundleDir('dsh', name, anchor, dir)
+  } catch {
+    // A dependency that does not resolve is the reconciliation's diagnosis.
+    return undefined
   }
-  return undefined
+  const module = await import(pathToFileURL(join(packageDir, 'lib', 'types', 'install.js')).href).catch(() => undefined) as
+    | { install?: unknown; uninstall?: unknown }
+    | undefined
+  const run = module?.[step]
+  if (typeof run !== 'function') return undefined
+  return (run as (profilePatch: string) => BundleStepResult)(join(dir, PROFILE_PATCH_FILENAME))
 }
 
 /**
@@ -154,12 +179,9 @@ function profileBindHost(dir: string): string | undefined {
  *
  * A bundle's layer is an ordinary patch list; some bundles also ship an
  * `install` step for a fact a patch cannot resolve — `@deepseek-ai/dsh-lan-access`
- * states one concrete bind address in the profile's own `cordis.patch.yml` in
- * place of the wildcard its layer refuses. Running the step here makes
- * `dsh plugin add` land a profile that boots, without a second manual step.
- *
- * The address the profile already names wins over the one this machine would
- * detect, so an install never moves a running deployment's interface.
+ * states one concrete bind address in the profile's own `cordis.patch.yml`.
+ * Running the step here makes `dsh plugin add` land a profile that boots,
+ * without a second manual step.
  *
  * A failure keeps the bundle installed but reports it, because a profile whose
  * layer cannot mount would otherwise fail at the next start.
@@ -180,25 +202,19 @@ export async function activateInstalledBundles(
   const added = Object.keys(after.dependencies ?? {}).filter(name => !beforeDeps.has(name))
   const activated: string[] = []
   for (const name of added) {
-    let packageDir: string
+    let result: BundleStepResult | undefined
     try {
-      packageDir = resolveBundleDir('dsh', name, anchor, dir)
-    } catch {
-      // A dependency that does not resolve is the reconciliation's diagnosis.
-      continue
-    }
-    const module = await import(pathToFileURL(join(packageDir, 'lib', 'types', 'install.js')).href).catch(() => undefined) as
-      | { install?: unknown }
-      | undefined
-    if (typeof module?.install !== 'function') continue
-    const step = module.install as (profilePatch: string, host?: string) => { address: string; changed: boolean }
-    try {
-      const result = step(join(dir, PROFILE_PATCH_FILENAME), profileBindHost(dir))
-      activated.push(name)
-      options.onOutput?.(`dsh: ${name}: ${result.changed ? 'bound' : 'kept'} ${result.address} in ${join(dir, PROFILE_PATCH_FILENAME)}\n`, 'stdout')
+      result = await runBundleStep(name, dir, anchor, 'install')
     } catch (error) {
       options.onOutput?.(`dsh: warning: ${name} install step failed: ${error instanceof Error ? error.message : String(error)}\n`, 'stderr')
+      continue
     }
+    if (result === undefined) continue
+    activated.push(name)
+    const outcome = result.address === undefined
+      ? `${result.changed ? 'updated' : 'kept'} ${join(dir, PROFILE_PATCH_FILENAME)}`
+      : `${result.changed ? 'bound' : 'kept'} ${result.address} in ${join(dir, PROFILE_PATCH_FILENAME)}`
+    options.onOutput?.(`dsh: ${name}: ${outcome}\n`, 'stdout')
   }
   return activated
 }

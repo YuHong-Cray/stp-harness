@@ -747,14 +747,15 @@ it('runs the install step of a newly added bundle and reports the address it bou
   expect(messages.join('')).toContain('lan-bundle: bound 10.1.2.3')
 })
 
-it('keeps the address the profile already names when a bundle states its own bind', async () => {
+it('keeps the address the profile already names when a bundle reads its own bind', async () => {
   const { dir, context, pnpm } = fixture()
   writeFileSync(join(dir, 'cordis.patch.yml'), '- id: webserver\n  config:\n    host: 44.1.2.3\n')
   pnpm.mutate = (target) => {
     installWithStep(target, 'lan-bundle', [
-      'export function install(patchPath, stated) {',
-      "  if (stated !== '44.1.2.3') throw new Error(`stated ${String(stated)}`)",
-      '  return { address: stated, changed: false }',
+      "import { readFileSync } from 'node:fs'",
+      'export function install(patchPath) {',
+      "  if (!readFileSync(patchPath, 'utf8').includes('44.1.2.3')) throw new Error('address missing')",
+      "  return { address: '44.1.2.3', changed: false }",
       '}',
     ].join('\n'))
   }

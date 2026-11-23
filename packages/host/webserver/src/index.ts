@@ -117,6 +117,21 @@ export interface Config {
    * over plain HTTP.
    */
   tls?: TlsConfig
+  /**
+   * Bind the loopback address when `host` names no interface of this machine,
+   * instead of failing the bind.
+   *
+   * A deployment states a LAN address once, in configuration. When a DHCP lease
+   * moves or a VM's network is rebuilt, that configuration then names an address
+   * this machine no longer holds, and every later start fails before any plugin
+   * mounts. This option keeps the concrete-address rule — the server never opens
+   * a second interface on its own — and moves the listener to `127.0.0.1`, which
+   * every machine holds, so the GUI still starts locally and the operator can
+   * re-point `host` from it. A host that exists but is bound by another process
+   * stays a failure.
+   * @default false
+   */
+  fallbackToLoopback?: boolean
   /** Response compression for socket-backed HTTP requests. @default 'none' */
   compression?: 'none' | 'gzip'
   /** Gzip DEFLATE level from 0 through 9. @default 1 */
@@ -130,6 +145,7 @@ const DEFAULT_COMPRESSION_LEVEL = 1
 const DEFAULT_COMPRESSION_THRESHOLD_BYTES = 1024
 
 interface ResolvedConfig extends Config {
+  fallbackToLoopback: boolean
   compression: 'none' | 'gzip'
   compressionLevel: number
   compressionThresholdBytes: number
@@ -206,7 +222,8 @@ function bindFailure(host: string, port: number, error: unknown): Error {
   return new Error(
     `webserver: cannot bind ${host}:${String(port)} (${code}); ${state}. `
     + 'A loopback address (127.0.0.1) works on every machine: set the webserver row\'s host to it in '
-    + 'the profile\'s cordis.patch.yml, pass --host for one run, or choose an address this machine holds.',
+    + 'the profile\'s cordis.patch.yml, pass --host for one run, or choose an address this machine holds. '
+    + 'Set fallbackToLoopback: true on the row to serve 127.0.0.1 when the configured address is absent.',
     { cause: error },
   )
 }
@@ -411,6 +428,7 @@ export class WebServer extends Service {
       certFile: z.string().required(),
       keyFile: z.string().required(),
     }).default(undefined as never),
+    fallbackToLoopback: z.boolean().default(false),
     compression: z.union([z.const('none'), z.const('gzip')]).default(DEFAULT_COMPRESSION),
     compressionLevel: z.number().step(1).min(0).max(9).default(DEFAULT_COMPRESSION_LEVEL),
     compressionThresholdBytes: z.natural().default(DEFAULT_COMPRESSION_THRESHOLD_BYTES),
@@ -434,6 +452,8 @@ export class WebServer extends Service {
   private listenedPort: number | undefined
   private readonly gzip: NodeMiddleware | undefined
   private readonly tlsConfig: TlsConfig | undefined
+  /** The address the listener binds, which `fallbackToLoopback` may have moved. */
+  private effectiveHost: string
 
   constructor(ctx: Context, private config: Config) {
     super(ctx, 'webServer')
@@ -441,6 +461,7 @@ export class WebServer extends Service {
     // Schemastery passes an explicit `tls: null` through; only a real object serves TLS.
     this.tlsConfig = resolved.tls ?? undefined
     this.gzip = resolved.compression === 'gzip' ? createGzipMiddleware(resolved) : undefined
+    this.effectiveHost = config.host
   }
 
   /** The listening port (the OS-assigned value when config.port is 0), or `undefined` before `listen` binds. */
@@ -448,9 +469,12 @@ export class WebServer extends Service {
     return this.listenedPort
   }
 
-  /** The configured bind address (one concrete local interface). */
+  /**
+   * The address the listener binds. It equals the configured `host` unless
+   * `fallbackToLoopback` moved it to `127.0.0.1` during activation.
+   */
   get host(): Config['host'] {
-    return this.config.host
+    return this.effectiveHost
   }
 
   /**
@@ -469,9 +493,9 @@ export class WebServer extends Service {
    * @throws before `listen` binds a port, or when the bind address has no URL form.
    */
   getOrigin(): string {
-    const host = bindUrlHost(this.config.host)
+    const host = bindUrlHost(this.effectiveHost)
     if (host === undefined) {
-      throw new Error(`webserver: bind address ${JSON.stringify(this.config.host)} carries an interface zone id, which no URL can express`)
+      throw new Error(`webserver: bind address ${JSON.stringify(this.effectiveHost)} carries an interface zone id, which no URL can express`)
     }
     if (this.listenedPort === undefined) throw new Error('webserver: origin read before the listener bound a port')
     return `${this.protocol}//${host}:${String(this.listenedPort)}`
@@ -497,10 +521,11 @@ export class WebServer extends Service {
    * A row that routes clients elsewhere in the composition — the login gate
    * naming a per-user instance — needs the address the browser can actually
    * reach, which is this one and not the request's Host header.
-   * @returns the configured bind address.
+   * @returns the bound bind address, which is the loopback when
+   *   `fallbackToLoopback` replaced an address this machine does not hold.
    */
   bindHost(): string {
-    return this.config.host
+    return this.effectiveHost
   }
 
   /**
@@ -591,8 +616,35 @@ export class WebServer extends Service {
     }
   }
 
+  /**
+   * The address to bind: the configured host, or the loopback when
+   * `fallbackToLoopback` is set and no interface of this machine holds it.
+   *
+   * The check reads the interface table before the listener exists, so the
+   * reported origin and the bound socket name the same address. A host present
+   * on an interface but bound by another process remains an EADDRINUSE
+   * failure: this rule replaces a configuration address, never a bind conflict.
+   * @returns a concrete IPv4/IPv6 literal.
+   */
+  private resolveEffectiveHost(): string {
+    const configured = this.config.host
+    if (this.config.fallbackToLoopback !== true) return configured
+    const parsed = parseIpLiteral(configured)
+    const present = parsed !== undefined && interfaceAddresses().some((entry) => {
+      const candidate = parseIpLiteral(entry.address)
+      return candidate !== undefined && candidate.toString() === parsed.toString()
+    })
+    if (present) return configured
+    this.ctx.logger.warn(
+      `webserver: ${configured} names no interface of this machine; binding 127.0.0.1 instead. `
+      + 'Set host to an address this machine holds, or pass --host for one run.',
+    )
+    return '127.0.0.1'
+  }
+
   /** Listen; resolves once the socket is bound (rejection = FAILED fiber). */
   async [Service.init](): Promise<void> {
+    this.effectiveHost = this.resolveEffectiveHost()
     const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
       /* v8 ignore next -- `?? '/'` arm: node:http always sets url on server
       requests; the field is only optional on the client-side IncomingMessage type */
@@ -685,14 +737,14 @@ export class WebServer extends Service {
 
       await new Promise<void>((resolve, reject) => {
         this.server.once('error', reject)
-        this.server.listen(this.config.port, this.config.host, () => {
+        this.server.listen(this.config.port, this.effectiveHost, () => {
           this.server.off('error', reject)
           this.server.on('error', (err) => { this.ctx.logger.error(err) })
           this.listenedPort = (this.server.address() as AddressInfo).port
           resolve()
         })
       }).catch((error: unknown) => {
-        throw bindFailure(this.config.host, this.config.port, error)
+        throw bindFailure(this.effectiveHost, this.config.port, error)
       })
 
       // Node does not include upgraded sockets in closeAllConnections(), and a TLS

@@ -93,6 +93,13 @@ async function fixture(reload: 'live' | 'startup' = 'live', overlay = false, pre
   return { ctx, dir, manager: ctx.pluginManager, bundle, profile, stopHmr, overlays, connection, gitConnection }
 }
 
+/** Place a patch step module where the manager loads it: the bundle's `./install` export. */
+function writeStepModule(dir: string, name: string, body: string): void {
+  const root = join(dir, 'node_modules', name, 'lib', 'types')
+  mkdirSync(root, { recursive: true })
+  writeFileSync(join(root, 'install.js'), body)
+}
+
 it.each(['live', 'startup'] as const)('refuses an unsupported bundle before saving or applying it with %s reload', async (reload) => {
   const { manager, dir, ctx } = await fixture(reload, false, undefined, {}, undefined, (dir) => {
     const path = join(dir, 'node_modules/extra/package.json')
@@ -782,6 +789,81 @@ it('installs only valid bundle declarations and honors installation without acti
   expect(another).toMatchObject({ application: 'applied', bundle: 'another-bundle' })
   expect(another).not.toHaveProperty('version')
   expect((await manager.listBundles()).find(row => row.name === 'another-bundle')?.enabled).toBe(true)
+})
+
+it('saves the bind address a bundle states and asks for the restart that serves it', async () => {
+  const { ctx, manager, dir, bundle } = await fixture()
+  const row = "- id: webserver\n  config:\n    host: '10.0.0.5'\n"
+  bundle('lan', [{ id: 'lan-row', name: './plugin.mjs', config: { service: 'lanProbe' } }])
+  writeStepModule(dir, 'lan', [
+    "import { readFileSync, writeFileSync } from 'node:fs'",
+    `const ROW = ${JSON.stringify(row)}`,
+    'export function install(patchPath) {',
+    "  writeFileSync(patchPath, readFileSync(patchPath, 'utf8').replace('[]', ROW))",
+    "  return { address: '10.0.0.5', changed: true }",
+    '}',
+    'export function uninstall(patchPath) {',
+    "  writeFileSync(patchPath, readFileSync(patchPath, 'utf8').replace(ROW, '[]'))",
+    '  return { changed: true }',
+    '}',
+  ].join('\n'))
+  writeFileSync(join(dir, 'cordis.patch.yml'), '[]\n')
+  const manifest = readProfileManifest('test', dir)
+  manifest.dependencies = { ...manifest.dependencies, lan: '1.0.0' }
+  writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
+  // The written row moves the listener, which would drop the connection
+  // carrying this result, so the change is saved and reported as waiting.
+  expect(await manager.setBundleEnabled('lan', true)).toMatchObject({
+    changed: true, application: 'restart-required', enabled: true, restartReason: 'bind-address',
+  })
+  expect(readFileSync(join(dir, 'cordis.patch.yml'), 'utf8')).toContain("host: '10.0.0.5'")
+  expect(ctx.get('lanProbe')).toBeUndefined()
+  // Removing the row moves it back, so that change waits the same way.
+  expect(await manager.setBundleEnabled('lan', false)).toMatchObject({
+    changed: true, application: 'restart-required', enabled: false, restartReason: 'bind-address',
+  })
+  expect(readFileSync(join(dir, 'cordis.patch.yml'), 'utf8')).toBe('[]\n')
+  expect(ctx.get('lanProbe')).toBeUndefined()
+})
+
+it('enables a bundle whose patch step fails and starts its rows', async () => {
+  const { ctx, manager, dir, bundle } = await fixture()
+  bundle('broken-step', [{ id: 'broken-step-row', name: './plugin.mjs', config: { service: 'brokenStepProbe' } }])
+  writeStepModule(dir, 'broken-step', "export function install() { throw new Error('no interface') }")
+  const manifest = readProfileManifest('test', dir)
+  manifest.dependencies = { ...manifest.dependencies, 'broken-step': '1.0.0' }
+  writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
+  // The step states optional configuration; its failure keeps the stateable
+  // default (the Web bundle's own bind) instead of failing the enablement.
+  expect(await manager.setBundleEnabled('broken-step', true)).toMatchObject({ application: 'applied' })
+  expect(ctx.get('brokenStepProbe')).toBe(true)
+})
+
+it('defers a newly installed bundle whose step states the bind', async () => {
+  const { manager, dir, bundle } = await fixture()
+  const row = "- id: webserver\n  config:\n    host: '10.0.0.5'\n"
+  writeFileSync(join(dir, 'cordis.patch.yml'), '[]\n')
+  const install = vi.spyOn(operations, 'runProfilePnpm').mockImplementation(async (_context, args) => {
+    const name = String(args[1])
+    bundle(name, [{ id: name, name: './plugin.mjs', config: { service: name } }])
+    writeStepModule(dir, name, [
+      "import { readFileSync, writeFileSync } from 'node:fs'",
+      `const ROW = ${JSON.stringify(row)}`,
+      'export function install(patchPath) {',
+      "  writeFileSync(patchPath, readFileSync(patchPath, 'utf8').replace('[]', ROW))",
+      "  return { address: '10.0.0.5', changed: true }",
+      '}',
+    ].join('\n'))
+    const manifest = readProfileManifest('test', dir)
+    manifest.dependencies = { ...manifest.dependencies, [name]: '1.0.0' }
+    writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
+    return { exitCode: 0, output: 'installed', truncated: false, logPath: join(dir, 'pnpm.log') }
+  })
+  onTestFinished(() => { install.mockRestore() })
+  expect(await manager.installBundle('lan-bundle')).toMatchObject({
+    application: 'restart-required', bundle: 'lan-bundle', restartReason: 'bind-address',
+  })
+  expect(readFileSync(join(dir, 'cordis.patch.yml'), 'utf8')).toContain("host: '10.0.0.5'")
 })
 
 it('reports blocked scripts after a failed installation and retries only after explicit profile build approval', async () => {

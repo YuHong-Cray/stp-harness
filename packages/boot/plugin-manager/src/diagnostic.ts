@@ -66,6 +66,7 @@ const operation: z.ZodType<PluginOperation> = z.discriminatedUnion('phase', [
       'host-module': 'host-module',
       'unmanaged-plugin': 'unmanaged-plugin',
       'module-comparison': 'module-comparison',
+      'bind-address': 'bind-address',
     } satisfies { [K in RestartReason]: K }).optional(),
   }),
 ])

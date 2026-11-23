@@ -149,6 +149,7 @@ const RESTART_REASON_KEYS = {
   'host-module': 'restartReasonHostModule',
   'unmanaged-plugin': 'restartReasonUnmanagedPlugin',
   'module-comparison': 'restartReasonModuleComparison',
+  'bind-address': 'restartReasonBindAddress',
 } satisfies Record<RestartReason, PluginManagerLocaleKey>
 
 /**

@@ -47,6 +47,7 @@ const RESTART_STEPS: Record<RestartReason, string> = {
   'host-module': 'the change reaches modules DSH itself loaded',
   'unmanaged-plugin': 'the change reaches a plugin running outside the plugin list',
   'module-comparison': 'DSH could not compare loaded plugins with their files',
+  'bind-address': "the change moves the GUI's listen address; restart dsh web to serve it",
 }
 
 /**

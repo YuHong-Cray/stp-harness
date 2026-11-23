@@ -2501,7 +2501,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: '@Remote setBundleEnabled(name: string, enabled: boolean): Promise<ChangeResult>',
-        description: 'Select or remove a bundle layer while retaining installed dependencies.',
+        description: 'Select or remove a bundle layer while retaining installed dependencies.\n\nA bundle that states a fact in the profile\'s own patch through an install step cannot be applied to the running GUI when that step rewrites the file: for `@deepseek-ai/dsh-lan-access` the rewritten row moves the listener to another address, which drops the connection carrying this result. Such a change is saved and reported as restart-required instead.',
         parameters: [{ name: 'name', description: 'Bundle package name.' }, { name: 'enabled', description: 'Whether the bundle contributes its patch layer.' }],
         returns: 'Persisted and runtime outcomes.',
       },
@@ -4637,7 +4637,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         signature: 'bindHost(): string',
         description: 'The address this server binds.\n\nA row that routes clients elsewhere in the composition — the login gate naming a per-user instance — needs the address the browser can actually reach, which is this one and not the request\'s Host header.',
         parameters: [],
-        returns: 'the configured bind address.',
+        returns: 'the bound bind address, which is the loopback when `fallbackToLoopback` replaced an address this machine does not hold.',
       },
       {
         signature: 'register(route: WebRoute | WebResourceRoute): () => void',
@@ -8533,7 +8533,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'RestartReason',
-    declaration: 'export type RestartReason = \'no-hmr\' | \'package-moved\' | \'host-module\' | \'unmanaged-plugin\' | \'module-comparison\';',
+    declaration: 'export type RestartReason = \'no-hmr\' | \'package-moved\' | \'host-module\' | \'unmanaged-plugin\' | \'module-comparison\' | \'bind-address\';',
   },
   {
     name: 'RestoredSessionOptions',

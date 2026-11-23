@@ -1928,6 +1928,21 @@ export interface Config {
    * over plain HTTP.
    */
   tls?: TlsConfig
+  /**
+   * Bind the loopback address when `host` names no interface of this machine,
+   * instead of failing the bind.
+   *
+   * A deployment states a LAN address once, in configuration. When a DHCP lease
+   * moves or a VM's network is rebuilt, that configuration then names an address
+   * this machine no longer holds, and every later start fails before any plugin
+   * mounts. This option keeps the concrete-address rule — the server never opens
+   * a second interface on its own — and moves the listener to `127.0.0.1`, which
+   * every machine holds, so the GUI still starts locally and the operator can
+   * re-point `host` from it. A host that exists but is bound by another process
+   * stays a failure.
+   * @default false
+   */
+  fallbackToLoopback?: boolean
   /** Response compression for socket-backed HTTP requests. @default 'none' */
   compression?: 'none' | 'gzip'
   /** Gzip DEFLATE level from 0 through 9. @default 1 */
@@ -1985,7 +2000,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-lan-access`
 
 - `inject`: `webServer`
-- `source`: [`packages/experimental/lan-access/src/index.ts:47`](../packages/experimental/lan-access/src/index.ts)
+- `source`: [`packages/experimental/lan-access/src/index.ts:40`](../packages/experimental/lan-access/src/index.ts)
 
 ```ts config-catalog
 /** This row's Cordis configuration. */

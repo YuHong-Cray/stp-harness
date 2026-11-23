@@ -76,6 +76,21 @@ interface Config {
    * over plain HTTP.
    */
   tls?: TlsConfig
+  /**
+   * Bind the loopback address when `host` names no interface of this machine,
+   * instead of failing the bind.
+   *
+   * A deployment states a LAN address once, in configuration. When a DHCP lease
+   * moves or a VM's network is rebuilt, that configuration then names an address
+   * this machine no longer holds, and every later start fails before any plugin
+   * mounts. This option keeps the concrete-address rule — the server never opens
+   * a second interface on its own — and moves the listener to `127.0.0.1`, which
+   * every machine holds, so the GUI still starts locally and the operator can
+   * re-point `host` from it. A host that exists but is bound by another process
+   * stays a failure.
+   * @default false
+   */
+  fallbackToLoopback?: boolean
   /** Response compression for socket-backed HTTP requests. @default 'none' */
   compression?: 'none' | 'gzip'
   /** Gzip DEFLATE level from 0 through 9. @default 1 */
@@ -225,7 +240,8 @@ httpServer(): Server
  * A row that routes clients elsewhere in the composition — the login gate
  * naming a per-user instance — needs the address the browser can actually
  * reach, which is this one and not the request's Host header.
- * @returns the configured bind address.
+ * @returns the bound bind address, which is the loopback when
+ *   `fallbackToLoopback` replaced an address this machine does not hold.
  */
 bindHost(): string
 

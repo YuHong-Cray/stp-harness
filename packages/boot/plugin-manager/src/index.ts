@@ -28,7 +28,7 @@ import {
 import { OPTIONAL_BUNDLES, OFFICIAL_ON_DEMAND_CATALOG, PROTECTED_PLUGINS } from '@deepseek-ai/dsh-official-bundles'
 import type {} from '@deepseek-ai/dsh-hmr'
 import type { ProfileContext, ProfileManifest } from '@deepseek-ai/dsh-app-boot'
-import { bundleManifest, readProfileRegistry, registryArguments, runProfilePnpm, saveManifest, viewProfilePackage } from './operations.ts'
+import { bundleManifest, readProfileRegistry, registryArguments, runBundleStep, runProfilePnpm, saveManifest, viewProfilePackage, type BundleStepResult } from './operations.ts'
 import { classifyInstallFailure } from './install-failure.ts'
 import { officialBundleInstallTarget } from './official-install-target.ts'
 import { dependencySpec, InvalidInstallSpecError, parseInstallSpec, pinnedGitOrigin, type ParsedInstallSpec } from './install-spec.ts'
@@ -939,6 +939,12 @@ export class PluginManager extends TypertRemoteService {
   }
 
   /** Select or remove a bundle layer while retaining installed dependencies.
+   *
+   * A bundle that states a fact in the profile's own patch through an install
+   * step cannot be applied to the running GUI when that step rewrites the file:
+   * for `@deepseek-ai/dsh-lan-access` the rewritten row moves the listener to
+   * another address, which drops the connection carrying this result. Such a
+   * change is saved and reported as restart-required instead.
    * @param name Bundle package name.
    * @param enabled Whether the bundle contributes its patch layer.
    * @returns Persisted and runtime outcomes.
@@ -947,7 +953,21 @@ export class PluginManager extends TypertRemoteService {
   setBundleEnabled(name: string, enabled: boolean): Promise<ChangeResult> {
     return this.change(result => this.configure(async () => {
       await this.selectBundle(name, enabled)
-      Object.assign(result, enabled ? await this.publishAndReload(this.bundleRows(name).map(row => row.id)) : await this.reload())
+      if (!enabled) {
+        const removed = await this.bundleStep(name, 'uninstall')
+        if (removed?.changed === true) {
+          result.restartReason = 'bind-address'
+          return 'restart-required'
+        }
+        Object.assign(result, await this.reload())
+        return
+      }
+      const stated = await this.bundleStep(name, 'install')
+      if (stated?.changed === true) {
+        result.restartReason = 'bind-address'
+        return 'restart-required'
+      }
+      Object.assign(result, await this.publishAndReload(this.bundleRows(name).map(row => row.id)))
     }), { stage: 'enable', target: name, enabled }, 'bundle')
   }
 
@@ -1105,6 +1125,13 @@ export class PluginManager extends TypertRemoteService {
         if (Object.hasOwn(before, name) && this.ownerContext.get('hmr') === undefined) return
         // A selected bundle's own rows must start.
         const selected = bundleSelection(readProfileManifest('dsh', this.profile.dir)).includes(name)
+        // A step that states the bind address in the profile cannot be applied
+        // live: it would move the listener out from under this response.
+        const stated = selected ? await this.bundleStep(name, 'install') : undefined
+        if (stated?.changed === true) {
+          result.restartReason = 'bind-address'
+          return 'restart-required'
+        }
         Object.assign(result, await this.publishAndReload(selected ? this.bundleRows(name).map(row => row.id) : []))
       })
     }, { stage: 'install', target: spec, enabled: options?.enabled !== false }, 'install')
@@ -1264,6 +1291,25 @@ export class PluginManager extends TypertRemoteService {
     for (const [path, content] of files) {
       if (content === undefined) await rm(path, { force: true })
       else await writeFileAtomic(path, content, { mode: 0o600 })
+    }
+  }
+
+  /**
+   * Run one patch step a bundle ships, reporting a failure as a warning.
+   *
+   * The step writes ordinary configuration, so a failure leaves the profile as
+   * it was instead of failing the enablement: the Web bundle's own bind applies
+   * until the step runs again.
+   * @param name - the bundle package name.
+   * @param step - which step to run.
+   * @returns what the step changed, or `undefined` when it ships none or failed.
+   */
+  private async bundleStep(name: string, step: 'install' | 'uninstall'): Promise<BundleStepResult | undefined> {
+    try {
+      return await runBundleStep(name, this.profile.dir, this.profile.installAnchor, step)
+    } catch (error) {
+      this.ownerContext.logger.warn(`dsh: ${name} ${step} step failed`, error)
+      return undefined
     }
   }
 
