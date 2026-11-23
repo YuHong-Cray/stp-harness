@@ -23,7 +23,11 @@
  * error: the gate writes a default config whose account store is the built-in
  * SQLite file in the Harness home, creates it, and sends the first visitor to
  * the register page with a prompt to create the administrator account. The
- * first account registered there becomes the administrator.
+ * first account registered there becomes the administrator: its name is
+ * written to `adminUsers`, so every later sign-in takes the hub path instead
+ * of a per-user instance. A store that already holds accounts but no
+ * configured administrator adopts its earliest approved account at startup,
+ * which restores a deployment that registered before the name was recorded.
  *
  * **Fallback.** When the administrator login cannot work — the account store
  * is unreachable, or no administrator account exists yet and nobody may create
@@ -64,6 +68,7 @@ import {
   type InstanceConfig,
   isUsername,
   loadLoginConfig,
+  recordAdministrator,
   USERNAME_PATTERN,
 } from './config.ts'
 import { deriveHubBase, InstanceManager, lanIp } from './instances.ts'
@@ -126,7 +131,7 @@ const ERRORS = {
   pendingApproval: '账号已注册，正在等待管理员审批；审批通过后即可登录',
   rejectedApproval: '账号未通过管理员审批，请联系管理员',
   registeredPending: '注册成功！请等待管理员审批，审批通过后即可登录',
-  registeredAdmin: '管理员账号已创建，正在进入应用',
+  adminPersistFailed: '账号已创建，但无法保存管理员配置；请检查 DSH_HOME 的写入权限后重试',
   firstRun: '首次启动：本机账号库已自动创建。请先注册管理员账号，该账号注册后立即生效。',
   fallback: '登录服务暂不可用，已暂时跳过登录直接进入应用；修复管理员账号后刷新页面即可恢复登录。',
   logoutRedirect: LOGIN_PATH,
@@ -473,9 +478,68 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
   let gateInstalled: (() => void) | undefined
   let fallbackActive = false
 
-  const isAdmin = (username: string): boolean => cfg.adminUsers.includes(username)
+  const adminUsers = new Set(cfg.adminUsers)
+  const isAdmin = (username: string): boolean => adminUsers.has(username)
   const knownPorts = new Map<string, number>()
   let managerInstance: InstanceManager | undefined
+
+  /**
+   * Record a name as this deployment's administrator.
+   *
+   * Administrator identity is deployment configuration, not an account
+   * status: every login and the login page read `adminUsers`, including after
+   * a restart. Without this write the documented bootstrap — the first
+   * registration of an empty store becomes the administrator — would be
+   * forgotten as soon as that registration finished, and the account would be
+   * handed to a per-user instance on its next sign-in.
+   * @param username - the account that must be recognized as an administrator.
+   * @throws when the deployment config cannot be written.
+   */
+  const persistAdministrator = (username: string): void => {
+    if (adminUsers.has(username)) return
+    recordAdministrator(home, username)
+    adminUsers.add(username)
+  }
+
+  /**
+   * Give a deployment that predates a configured administrator its documented
+   * first account back.
+   *
+   * A store that already holds accounts but no configured administrator name
+   * never recorded which account won the bootstrap, so every login is treated
+   * as an ordinary user and nothing can reach the hub. The earliest approved
+   * account is the account the bootstrap rule named.
+   * @returns whether this run adopted an administrator.
+   * @throws when the deployment config cannot be written.
+   */
+  const adoptFirstApprovedAccount = async (): Promise<boolean> => {
+    if (adminUsers.size > 0) return false
+    const state = await resolveAdminState(store, isAdmin)
+    // An empty store is not legacy: the first registration claims the role.
+    if (state.kind !== 'admin-missing' || state.registrable) return false
+    const accounts = await store.listUsers()
+    const first = accounts
+      .filter(account => account.status === 'approved')
+      .sort((left, right) => (left.created_at ?? '').localeCompare(right.created_at ?? '')
+        || left.username.localeCompare(right.username))[0]
+    if (first === undefined) return false
+    persistAdministrator(first.username)
+    ctx.logger.warn(`dsh-login: no administrator was configured; ${JSON.stringify(first.username)} `
+      + '(the first approved account of this store) is now the administrator')
+    return true
+  }
+
+  /**
+   * The one startup read every request that can establish administrator
+   * identity waits on. A login or registration that arrives before adoption
+   * finishes must not treat the store as having no administrator.
+   */
+  const bootstrapAdoption: Promise<void> = adoptFirstApprovedAccount()
+    .then(() => undefined)
+    .catch((error: unknown) => {
+      ctx.logger.error('dsh-login: could not adopt the first approved account as administrator: '
+        + (error instanceof Error ? error.message : String(error)))
+    })
 
   /**
    * The address this hub serves on. Every per-user instance binds it too, so a
@@ -664,8 +728,33 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
     res.end()
   }
 
+  /**
+   * Sign an administrator into the hub itself: issue the gate and GUI cookies
+   * and answer either the JSON protocol the page uses or a plain redirect.
+   * @param req - the login or registration request.
+   * @param res - the response.
+   * @param username - the administrator account.
+   * @param next - the validated return path.
+   */
+  const respondAdminEntry = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    username: string,
+    next: string,
+  ): Promise<void> => {
+    const cookies = await loginCookies(req, username, true)
+    if (req.headers['x-dsh-login-json'] === '1') {
+      res.writeHead(200, { 'content-type': 'application/json', 'set-cookie': cookies, 'cache-control': 'no-store' })
+      res.end(JSON.stringify({ ok: true, target: next }))
+      return
+    }
+    res.writeHead(302, { location: next, 'set-cookie': cookies, 'cache-control': 'no-store' })
+    res.end()
+  }
+
   /** POST /dsh-login/login. */
   const handleLogin = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    await bootstrapAdoption
     const peer = normalizePeerIp(req.socket?.remoteAddress)
     const ip = peer?.text ?? 'unknown'
     if (!originMatchesHost(req.headers.origin, req.headers.host)) {
@@ -729,14 +818,7 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
     clearFallback()
     const next = safeNext(body['next'], '/', absoluteNextAllowed(cfg.instances.portBase, hubBindHost()))
     if (isAdmin(username)) {
-      const cookies = await loginCookies(req, username, true)
-      if (req.headers['x-dsh-login-json'] === '1') {
-        res.writeHead(200, { 'content-type': 'application/json', 'set-cookie': cookies, 'cache-control': 'no-store' })
-        res.end(JSON.stringify({ ok: true, target: next }))
-        return
-      }
-      res.writeHead(302, { location: next, 'set-cookie': cookies, 'cache-control': 'no-store' })
-      res.end()
+      await respondAdminEntry(req, res, username, next)
       return
     }
     try {
@@ -749,6 +831,7 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
 
   /** POST /dsh-login/register. */
   const handleRegister = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    await bootstrapAdoption
     const peer = normalizePeerIp(req.socket?.remoteAddress)
     const ip = peer?.text ?? 'unknown'
     const bootstrap = await bootstrapOpen().catch(() => false)
@@ -812,13 +895,54 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
       return
     }
     limiter.succeed(ip)
+    const next = safeNext(body['next'], '/', absoluteNextAllowed(cfg.instances.portBase, hubBindHost()))
+    let administrator = isAdmin(username)
+    if (becomesAdmin && !administrator) {
+      if (adminUsers.size > 0) {
+        // Another first registration claimed the empty administrator list
+        // while this one was being written; this account is ordinary and
+        // follows the deployment's approval rule instead of also becoming an
+        // administrator.
+        if (newStatus === 'approved' && cfg.requireApproval) {
+          try {
+            await store.setStatus(username, 'pending')
+          } catch (error) {
+            ctx.logger.error(`dsh-login: could not park ${JSON.stringify(username)} for approval: `
+              + (error instanceof Error ? error.message : String(error)))
+            json(res, 503, { error: ERRORS.dbDown })
+            return
+          }
+          json(res, 200, { ok: true, pending: true, message: ERRORS.registeredPending })
+          return
+        }
+      } else {
+        try {
+          persistAdministrator(username)
+          administrator = true
+        } catch (error) {
+          // Administrator identity is the durable proof that this account may
+          // sign in to the hub. Without it the account would be an ordinary
+          // user, so return the registration rather than half-create it.
+          await store.remove(username).catch(() => 0)
+          ctx.logger.error(`dsh-login: could not record ${JSON.stringify(username)} as administrator: `
+            + (error instanceof Error ? error.message : String(error)))
+          json(res, 500, { error: ERRORS.adminPersistFailed })
+          return
+        }
+      }
+    }
+    if (administrator) {
+      clearFallback()
+      await respondAdminEntry(req, res, username, next)
+      return
+    }
     if (newStatus === 'pending') {
       json(res, 200, { ok: true, pending: true, message: ERRORS.registeredPending })
       return
     }
-    if (newStatus === 'approved') await clearFallback()
+    clearFallback()
     try {
-      await handoffRedirect(res, username, safeNext(body['next'], '/', absoluteNextAllowed(cfg.instances.portBase, hubBindHost())))
+      await handoffRedirect(res, username, next)
     } catch (error) {
       json(res, 503, { error: `独立环境准备失败：${String((error as Error).message)}` })
     }
@@ -849,7 +973,7 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
           firstRun ? ERRORS.firstRun : '',
           fallbackActive ? ERRORS.fallback : '',
         ].filter(text => text !== '').join(' '),
-        adminName: cfg.adminUsers.length === 1 ? cfg.adminUsers[0] ?? '' : '',
+        adminName: adminUsers.size === 1 ? [...adminUsers][0] ?? '' : '',
       }))
       return
     }
@@ -913,12 +1037,15 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
   void (async () => {
     try {
       await store.ensureTable()
+      // A store that predates a configured administrator has no way back into
+      // the hub; adopt its documented first account before reporting health.
+      await bootstrapAdoption
       ctx.logger.info(`dsh-login: hub gate active; store=${store.label}; register=${cfg.register}; `
-        + `admins=${cfg.adminUsers.length > 0 ? cfg.adminUsers.join(',') : '(none)'}; `
+        + `admins=${adminUsers.size > 0 ? [...adminUsers].join(',') : '(none)'}; `
         + `instances=${cfg.instances.root} (portBase ${String(cfg.instances.portBase)}); cidrs=${cfg.allowCidrs.join(',')}`)
       if (loaded.kind === 'created') {
         ctx.logger.info('dsh-login: first run — open the login page and register the administrator account '
-          + `("${cfg.adminUsers[0] ?? '<your name>'}" is the configured administrator name)`)
+          + `("${[...adminUsers][0] ?? '<your name>'}" is the configured administrator name)`)
       }
       await checkLoginHealth()
     } catch (error) {
@@ -944,7 +1071,8 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
   void ensureInnerSecret()
 
   /** The account page: who is signed in, and how to switch. */
-  const accountPage = (username: string, admin: boolean, port: number | undefined): string => pageBody(username, admin, port)
+  const accountPage = (username: string, admin: boolean, port: number | undefined): string =>
+    pageBody(username, admin, port, hubBindHost())
 }
 
 /**
@@ -952,12 +1080,13 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
  * @param username - the signed-in account.
  * @param admin - whether it is an administrator.
  * @param port - the account's instance port, if provisioned.
+ * @param host - the address this hub and its instances bind.
  * @returns the page HTML.
  */
-function pageBody(username: string, admin: boolean, port: number | undefined): string {
+function pageBody(username: string, admin: boolean, port: number | undefined, host: string): string {
   const instance = port === undefined
     ? ''
-    : `<div class="r"><b>独立环境</b><span>http://${escapeText(`${lanIp() ?? '127.0.0.1'}:${String(port)}`)}/</span></div>`
+    : `<div class="r"><b>独立环境</b><span>http://${escapeText(`${host}:${String(port)}`)}/</span></div>`
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>账户 · STP Harness</title>
 <style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0e14;color:#e8ebf2;font:15px system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}

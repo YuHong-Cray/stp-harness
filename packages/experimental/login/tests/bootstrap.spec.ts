@@ -1,14 +1,16 @@
 /** Unit coverage of the first-run and fallback decisions and the account store. */
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { hashPassword, LoginLimiter, SessionStore, verifyPassword } from '../src/auth.ts'
 import { isIpv4, ipv4InCidrs, parseCidr, parseCidrList } from '../src/cidr.ts'
-import { isUsername, loadLoginConfig, normalizeLoginConfig } from '../src/config.ts'
+import { isUsername, loadLoginConfig, normalizeLoginConfig, recordAdministrator } from '../src/config.ts'
 import { resolveAdminState } from '../src/bootstrap.ts'
 import { SqliteStore } from '../src/store.ts'
-import { InstanceManager, instanceLaunchVector } from '../src/instances.ts'
+import { InstanceManager, instanceLaunchVector, instanceProbeHosts, portReachable } from '../src/instances.ts'
 import { DEFAULT_INSTANCES } from '../src/config.ts'
 
 const roots: string[] = []
@@ -41,6 +43,17 @@ describe('first-run deployment', () => {
     const mysql = normalizeLoginConfig({ db: { host: '10.0.0.2', user: 'u', password: 'p', database: 'd', table: 't' } }, dir)
     expect(mysql.mode === 'hub' && mysql.db).toMatchObject({ driver: 'mysql', host: '10.0.0.2' })
     expect(() => normalizeLoginConfig({ db: { host: '10.0.0.2' } }, dir)).toThrow(/db.user and db.database are required/)
+  })
+
+  it('records an administrator without expanding the deployment file', () => {
+    const dir = home()
+    writeFileSync(join(dir, 'dsh-login.json'), JSON.stringify({ instances: { root: '/srv/dsh-users' }, adminUsers: [] }))
+    expect(recordAdministrator(dir, 'boss')).toEqual(['boss'])
+    expect(recordAdministrator(dir, 'boss')).toEqual(['boss'])
+    const written = JSON.parse(readFileSync(join(dir, 'dsh-login.json'), 'utf8')) as Record<string, unknown>
+    // The operator's minimal file is kept: normalization would pin this
+    // version's defaults, including a compiled-in checkout path.
+    expect(written).toEqual({ instances: { root: '/srv/dsh-users' }, adminUsers: ['boss'] })
   })
 })
 
@@ -95,6 +108,60 @@ describe('instance launch', () => {
       if (savedArgv1 === undefined) delete process.argv[1]
       else process.argv[1] = savedArgv1
     }
+  })
+})
+
+describe('instance host support', () => {
+  it('refuses to provision before any work when the host cannot isolate users', async () => {
+    const dir = home()
+    const root = join(dir, 'users')
+    const manager = new InstanceManager({
+      settings: { ...DEFAULT_INSTANCES, root },
+      hubHome: home(),
+      hubPort: 3080,
+      hubBase: '',
+      bindHost: '127.0.0.1',
+      allowCidrs: ['127.0.0.1/8'],
+      rejectProxyHeaders: true,
+      sharesSharedRefs: false,
+      logger: { warn: () => {}, error: () => {} },
+      signingSecret: () => undefined,
+    })
+    const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    try {
+      // The refusal must precede profile generation and its package install:
+      // on this host no instance can ever start, and a first sign-in must not
+      // wait minutes to learn that.
+      await expect(manager.ensure('someone')).rejects.toThrow(/POSIX accounts and process isolation/)
+    } finally {
+      if (descriptor !== undefined) Object.defineProperty(process, 'platform', descriptor)
+    }
+    expect(existsSync(join(root, 'someone'))).toBe(false)
+  })
+})
+
+describe('port probing', () => {
+  it('probes the instance bind address instead of a fresh LAN address', () => {
+    // A free port on an address nothing listens on can time out, which the old
+    // LAN probe read as "occupied" for every candidate port; allocation then
+    // scanned the whole range instead of returning the first free port.
+    expect(instanceProbeHosts('127.0.0.1')).toEqual(['127.0.0.1'])
+    expect(instanceProbeHosts('192.0.2.10')).toEqual(['192.0.2.10', '127.0.0.1'])
+  })
+
+  it('counts only an accepted connection as a listener', async () => {
+    const server = createServer()
+    await new Promise<void>((listening) => { server.listen(0, '127.0.0.1', () => { listening() }) })
+    const port = (server.address() as AddressInfo).port
+    try {
+      expect(await portReachable(['127.0.0.1'], port)).toBe(true)
+    } finally {
+      await new Promise<void>((closed) => { server.close(() => { closed() }) })
+    }
+    expect(await portReachable(['127.0.0.1'], port)).toBe(false)
+    // An address that never answers (TEST-NET-1) is unreachable, not a listener.
+    expect(await portReachable(['192.0.2.1'], 9, 100)).toBe(false)
   })
 })
 

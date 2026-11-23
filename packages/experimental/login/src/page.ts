@@ -74,7 +74,7 @@ export function loginPage(options: LoginPageOptions = {}): string {
     ? `
   <form id="form-register" class="pane" ${initialMode === 'register' ? '' : 'hidden'} method="post" action="/dsh-login/register" novalidate>
     <h2>创建账号</h2>
-    <p class="sub">注册后账号将写入本机账号库，由管理员审批后即可登录</p>
+    <p class="sub">空账号库的首个注册成为管理员并直接进入；其他账号写入本机账号库，需管理员审批后登录</p>
     ${inputRow('reg-username', 'username', '用户名', adminName === '' ? '2-32 位，支持中英文、数字、_ . -' : `2-32 位，支持中英文、数字、_ . -；管理员账号：${adminName}`, true, initialMode === 'register')}
     ${passwordRow('reg-password', '设置密码', 8)}
     ${passwordRow('reg-password2', '确认密码', 8)}

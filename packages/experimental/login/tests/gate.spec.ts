@@ -4,7 +4,7 @@
  * the HTTP surface — first-run deployment, administrator bootstrap, the login
  * redirect, and the fallback that serves the app when the login cannot work.
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -15,7 +15,9 @@ import Include from '@deepseek-ai/cordis-plugin-include'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
 import * as Login from '../src/index.ts'
 import { handoffTarget, instanceAuthority } from '../src/index.ts'
+import { hashPassword } from '../src/auth.ts'
 import { innerCookieName, mintHandoffToken } from '../src/inner.ts'
+import { SqliteStore } from '../src/store.ts'
 
 const roots: string[] = []
 afterEach(() => {
@@ -85,6 +87,25 @@ async function waitFor(port: number, path: string): Promise<Response> {
   }
 }
 
+/** Submit one gate form through the JSON protocol the login page uses. */
+async function post(port: number, path: string, body: Record<string, string>): Promise<Response> {
+  return fetch(`http://127.0.0.1:${String(port)}${path}`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-dsh-login-json': '1',
+      origin: `http://127.0.0.1:${String(port)}`,
+    },
+    body: JSON.stringify(body),
+    redirect: 'manual',
+  })
+}
+
+/** Read the deployment config the gate wrote. */
+function deployment(home: string): { adminUsers?: string[] } {
+  return JSON.parse(readFileSync(join(home, 'dsh-login.json'), 'utf8')) as { adminUsers?: string[] }
+}
+
 describe('login gate deployment', () => {
   it('deploys a local account store on first run and asks for the administrator', { timeout: 60_000 }, async () => {
     const home = mkdtempSync(join(tmpdir(), 'dsh-login-home-'))
@@ -135,6 +156,138 @@ describe('login gate deployment', () => {
       // The app is served without the gate: the index is reachable.
       const index = await waitFor(port, '/')
       expect(index.status).not.toBe(302)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+})
+
+describe('administrator bootstrap', () => {
+  it('records the first registration as the administrator and signs it into the hub', { timeout: 60_000 }, async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-login-home-'))
+    roots.push(home)
+    process.env['DSH_HOME'] = home
+    const instances = join(home, 'instances')
+    writeFileSync(join(home, 'dsh-login.json'), JSON.stringify({
+      instances: { root: instances, portBase: 4310 },
+    }))
+    const secret = Buffer.alloc(32, 5).toString('base64url')
+    const ctx = await boot(home, secret)
+    try {
+      const port = ctx.webServer.port ?? 0
+      const registered = await post(port, '/dsh-login/register', {
+        username: 'boss', password: 'password1', password2: 'password1',
+      })
+      expect(registered.status).toBe(200)
+      expect(await registered.json()).toMatchObject({ ok: true, target: '/' })
+      const cookies = registered.headers.getSetCookie().join(';')
+      // The hub path mints both the gate session and the GUI browser session,
+      // so the app itself is entered without a per-user handoff.
+      expect(cookies).toContain('dsh_db_sess=')
+      expect(cookies).toContain('dsh-auth-')
+      // The bootstrap promise is durable: the name is deployment configuration,
+      // which is what later sign-ins read. Every other field stays exactly as
+      // the operator wrote it, rather than being expanded from the defaults.
+      expect(deployment(home).adminUsers).toEqual(['boss'])
+      const written = JSON.parse(readFileSync(join(home, 'dsh-login.json'), 'utf8')) as {
+        mode?: unknown
+        instance?: unknown
+        instances?: { root?: string }
+      }
+      expect(written.mode).toBeUndefined()
+      expect(written.instance).toBeUndefined()
+      expect(written.instances?.root).toBe(instances)
+
+      const login = await post(port, '/dsh-login/login', { username: 'boss', password: 'password1' })
+      expect(login.status).toBe(200)
+      expect(await login.json()).toMatchObject({ ok: true, target: '/' })
+      // No per-user instance was ever provisioned for the administrator. On a
+      // host that cannot isolate users the old path hung here in port scanning
+      // and profile installation; registration never entered the app.
+      expect(existsSync(join(instances, 'boss'))).toBe(false)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('adopts the earliest approved account when a store has no configured administrator', { timeout: 60_000 }, async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-login-home-'))
+    roots.push(home)
+    process.env['DSH_HOME'] = home
+    const store = new SqliteStore(join(home, 'dsh-login-accounts.sqlite'), 'dsh_login')
+    try {
+      await store.ensureTable()
+      await store.register('alpha', hashPassword('password1'), 'approved')
+      await store.register('beta', hashPassword('password1'), 'pending')
+    } finally {
+      store.close()
+    }
+    // A deployment registered before the bootstrap name was persisted: the
+    // account exists and is approved, but `adminUsers` is empty.
+    writeFileSync(join(home, 'dsh-login.json'), JSON.stringify({
+      adminUsers: [],
+      instances: { root: join(home, 'instances'), portBase: 4311 },
+    }))
+    const secret = Buffer.alloc(32, 6).toString('base64url')
+    const ctx = await boot(home, secret)
+    try {
+      const port = ctx.webServer.port ?? 0
+      const deadline = Date.now() + 10_000
+      while (deployment(home).adminUsers?.length !== 1 && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+      expect(deployment(home).adminUsers).toEqual(['alpha'])
+
+      const login = await post(port, '/dsh-login/login', { username: 'alpha', password: 'password1' })
+      expect(login.status).toBe(200)
+      expect(await login.json()).toMatchObject({ ok: true, target: '/' })
+      // The adopted administrator is the only account with hub access; the
+      // pending account still waits for approval.
+      const pending = await post(port, '/dsh-login/login', { username: 'beta', password: 'password1' })
+      expect(pending.status).toBe(403)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('reports why a regular user has no instance instead of waiting for provisioning', { timeout: 60_000 }, async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-login-home-'))
+    roots.push(home)
+    process.env['DSH_HOME'] = home
+    const instances = join(home, 'instances')
+    writeFileSync(join(home, 'dsh-login.json'), JSON.stringify({
+      instances: { root: instances, portBase: 4312 },
+    }))
+    const secret = Buffer.alloc(32, 7).toString('base64url')
+    const ctx = await boot(home, secret)
+    try {
+      const port = ctx.webServer.port ?? 0
+      const registered = await post(port, '/dsh-login/register', {
+        username: 'boss', password: 'password1', password2: 'password1',
+      })
+      expect(registered.status).toBe(200)
+      const worker = await post(port, '/dsh-login/register', {
+        username: 'worker', password: 'password1', password2: 'password1',
+      })
+      expect(await worker.json()).toMatchObject({ ok: true, pending: true })
+      // Approve the account directly in the store, then sign in.
+      const store = new SqliteStore(join(home, 'dsh-login-accounts.sqlite'), 'dsh_login')
+      try {
+        await store.setStatus('worker', 'approved')
+      } finally {
+        store.close()
+      }
+
+      const started = Date.now()
+      const login = await post(port, '/dsh-login/login', { username: 'worker', password: 'password1' })
+      const body = await login.json() as { error?: string }
+      expect(login.status).toBe(503)
+      expect(body.error).toContain('独立环境准备失败')
+      if (process.platform === 'win32') expect(body.error).toContain('POSIX accounts')
+      // The old path scanned ports and installed a profile before reporting
+      // that this host can never isolate a user; a sign-in must not wait for it.
+      expect(Date.now() - started).toBeLessThan(15_000)
+      expect(existsSync(join(instances, 'worker', 'instance.json'))).toBe(false)
     } finally {
       await ctx.fiber.dispose()
     }

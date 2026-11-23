@@ -167,16 +167,48 @@ export function lanIp(): string | undefined {
 }
 
 /**
- * The host addresses an instance may be bound to, in probe order: the concrete
- * LAN address first (the hardened loader rejects a wildcard bind), then loopback.
+ * The addresses to probe for an instance: the address this manager binds,
+ * then loopback for an instance started before the bind address was shared.
+ *
+ * A fresh LAN probe is deliberately absent. A host address nothing listens on
+ * can time out for every port, which makes every candidate look occupied and
+ * turns port allocation into an unbounded scan.
+ * @param bindHost - the address this hub and its instances bind.
  * @returns the candidate hosts, deduplicated.
  */
-function probeHosts(): string[] {
-  const hosts: string[] = []
-  const lan = lanIp()
-  if (lan !== undefined && lan !== '127.0.0.1' && lan !== '::1') hosts.push(lan)
-  hosts.push('127.0.0.1')
-  return hosts
+export function instanceProbeHosts(bindHost: string): string[] {
+  return bindHost === '127.0.0.1' ? ['127.0.0.1'] : [bindHost, '127.0.0.1']
+}
+
+/**
+ * Whether any candidate address accepts a connection on the port.
+ *
+ * Only an accepted connection counts. A timeout means the address did not
+ * answer — a filtered or absent interface — and a listener bound to that same
+ * local address accepts a local connection immediately, so a timeout cannot be
+ * a listener this manager must avoid.
+ * @param hosts - candidate addresses.
+ * @param port - candidate port.
+ * @param timeoutMs - per-address connect bound.
+ * @returns true when one address accepts the connection.
+ */
+export function portReachable(hosts: readonly string[], port: number, timeoutMs = 1000): Promise<boolean> {
+  return new Promise((done) => {
+    let remaining = hosts.length
+    let reachable = false
+    for (const host of hosts) {
+      const socket = createConnection({ host, port })
+      socket.setTimeout(timeoutMs)
+      const settle = (accepted: boolean): void => {
+        if (accepted) reachable = true
+        remaining -= 1
+        if (remaining === 0) done(reachable)
+      }
+      socket.once('connect', () => { socket.destroy(); settle(true) })
+      socket.once('timeout', () => { socket.destroy(); settle(false) })
+      socket.once('error', () => { socket.destroy(); settle(false) })
+    }
+  })
 }
 
 /**
@@ -661,7 +693,7 @@ export class InstanceManager {
    * @returns true when it answers.
    */
   async probe(port: number): Promise<boolean> {
-    for (const host of probeHosts()) {
+    for (const host of instanceProbeHosts(this.bindHost)) {
       try {
         const response = await fetch(`http://${host}:${String(port)}/dsh-login/health`, { signal: AbortSignal.timeout(3000) })
         if (!response.ok) continue
@@ -700,28 +732,13 @@ export class InstanceManager {
   }
 
   /**
-   * Whether anything listens on the port, on the LAN address or loopback.
+   * Whether anything listens on the port, on the instance bind address or
+   * loopback.
    * @param port - candidate port.
    * @returns true when either address accepts a connection.
    */
   private portBusy(port: number): Promise<boolean> {
-    return new Promise((done) => {
-      const hosts = probeHosts()
-      let remaining = hosts.length
-      let busy = false
-      for (const host of hosts) {
-        const socket = createConnection({ host, port })
-        socket.setTimeout(1000)
-        const settle = (isBusy: boolean): void => {
-          if (isBusy) busy = true
-          remaining -= 1
-          if (remaining === 0) done(busy)
-        }
-        socket.once('connect', () => { socket.destroy(); settle(true) })
-        socket.once('timeout', () => { socket.destroy(); settle(true) })
-        socket.once('error', () => { socket.destroy(); settle(false) })
-      }
-    })
+    return portReachable(instanceProbeHosts(this.bindHost), port)
   }
 
   /**
@@ -768,6 +785,10 @@ export class InstanceManager {
       }
     }
     if (record !== undefined && await this.probe(record.port)) return record.port
+    // The platform and identity checks belong before any provisioning work: a
+    // host that cannot isolate users would otherwise wait for a profile
+    // install (minutes) before reporting that no instance can ever start.
+    this.assertProvisionable()
     if (record === undefined) {
       const port = await this.allocatePort()
       await this.provision(username, dir, port)
@@ -787,14 +808,13 @@ export class InstanceManager {
   }
 
   /**
-   * Make the root reachable by tenant accounts, create the tenant account, and
-   * hand the home over when it is still the hub's.
-   * @param username - the account name.
-   * @param dir - the tenant's DSH_HOME.
-   * @returns the identity to drop to, or `undefined` when isolation is off.
+   * Refuse a deployment whose host cannot run isolated per-user instances,
+   * before provisioning or spawning anything.
+   * @throws when `instances.isolation` is `uid` and this host has no POSIX
+   *   account model or the hub does not run as root.
    */
-  private async prepareTenantHome(username: string, dir: string): Promise<{ osUser: string; uid: number; gid: number } | undefined> {
-    if (!this.isolationEnabled()) return undefined
+  private assertProvisionable(): void {
+    if (!this.isolationEnabled()) return
     if (process.platform !== 'linux' && process.platform !== 'darwin') {
       throw new Error(
         `dsh-login: per-user instances need POSIX accounts and process isolation, which this host (${process.platform}) `
@@ -804,6 +824,17 @@ export class InstanceManager {
     if (typeof process.getuid === 'function' && process.getuid() !== 0) {
       throw new Error('dsh-login: instances.isolation "uid" requires the hub to run as root')
     }
+  }
+
+  /**
+   * Make the root reachable by tenant accounts, create the tenant account, and
+   * hand the home over when it is still the hub's.
+   * @param username - the account name.
+   * @param dir - the tenant's DSH_HOME.
+   * @returns the identity to drop to, or `undefined` when isolation is off.
+   */
+  private async prepareTenantHome(username: string, dir: string): Promise<{ osUser: string; uid: number; gid: number } | undefined> {
+    if (!this.isolationEnabled()) return undefined
     const account = await ensureOsAccount(osUserFor(username, this.options.settings.osUserPrefix), dir)
     const blocking = await findBlockingAncestor(this.root)
     if (blocking !== undefined) {

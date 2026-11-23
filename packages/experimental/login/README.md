@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Put a register/login gate in front of the Web GUI. Every request and WebSocket upgrade is admitted first: loopback, an IPv4 address inside the configured allowlist, then a valid session; a successful login also mints the GUI's own browser-session cookie. The account store is a SQLite file created on first use, or a configured MySQL table. A missing config file is not an error: the first run deploys the store and asks for the administrator account. When the administrator login cannot work, the gate disables itself rather than lock the deployment out. Experimental.
+Put a register/login gate in front of the Web GUI. Requests and WebSocket upgrades are admitted first: loopback, an allowlisted IPv4 address, then a valid session; a successful login also mints the GUI's browser-session cookie. The account store is a SQLite file created on first use, or a configured MySQL table. A missing config file is not an error: the first run deploys the store, and the first registration becomes the administrator (recorded in `adminUsers`) and enters the hub directly. When the administrator login cannot work, the gate disables itself instead. Experimental.
 
 ## Table of Contents
 
@@ -29,7 +29,7 @@ pnpm dsh plugin --profile web add @deepseek-ai/dsh-login
 pnpm dsh web --no-open
 ```
 
-Open the printed URL. On a fresh deployment the register page says the local account store was just created and asks for the administrator account; register a name and password (8-128 characters) and the account signs in immediately.
+Open the printed URL. On a fresh deployment the register page says the local account store was just created and asks for the administrator account; register a name and password (8-128 characters) and the first account becomes the administrator and signs into the hub immediately. Later accounts wait for that administrator's approval when `requireApproval` is on.
 
 <a id="configuration"></a>
 ### Configuration
@@ -52,13 +52,13 @@ Open the printed URL. On a fresh deployment the register page says the local acc
 | Field | Meaning |
 | --- | --- |
 | `db` | The account store. No MySQL fields → the SQLite file in the Harness home; `db.host` + `db.user` + `db.database` → that MySQL table (needs the optional `mysql2` package); `db.driver` pins either backend, `db.file` names an absolute SQLite path. A half-configured MySQL block fails loud. |
-| `adminUsers` | Administrator names. An account with one of these names signs in to the hub itself; anybody else is handed off to a personal instance. |
+| `adminUsers` | Administrator names. An account with one of these names signs in to the hub itself; anybody else is handed off to a personal instance. The first registration writes its name here. |
 | `allowCidrs` | IPv4 networks allowed to reach the gate; loopback is always admitted. |
 | `rejectProxyHeaders` | Refuse requests that carry forwarding-proxy headers, so no proxy can spoof a source address. |
 | `register` | `open` or `disabled`. With administrators missing, registration still opens so the deployment can be set up. |
 | `disableFallback` | `true` keeps the gate even when the administrator login cannot work. |
 
-An administrator adds more administrators by editing `adminUsers` and registering the name. To make the very first account of an empty store an administrator, register the configured name (the page shows it) or simply register any name first: the first registration of an empty store always becomes the administrator.
+An administrator adds more administrators by editing `adminUsers` and registering the name. The first registration of an empty store always becomes the administrator and records its name in `adminUsers`, so later sign-ins take the hub path. A store that already holds accounts but no configured administrator adopts its earliest approved account at startup, which recovers a deployment that registered before the name was recorded.
 
 <a id="what-you-get"></a>
 ### What you get
@@ -106,7 +106,7 @@ None: admission changes no message. A new instance holds its own cache, and a hu
 ## Known Limitations and Deferred Work
 
 - The per-user instance isolation (`instances.isolation: "uid"`) needs the hub to run as root and an instances root that the tenant accounts can traverse; `instances.isolation: "none"` keeps the legacy single-identity instances and is for development only.
-- Per-user instances are POSIX-only: a Windows hub refuses to provision one and reports that administrators only are supported there, because the isolation it relies on is a Linux or macOS account and process model.
+- Per-user instances are POSIX-only: a Windows hub refuses to provision one and reports that administrators only are supported there, because the isolation it relies on is a Linux or macOS account and process model. The refusal happens before any profile install, so the sign-in reports it instead of waiting for provisioning.
 - Provisioning starts a tenant's `pnpm install` on first sign-in; that first sign-in waits for it.
 - A user's personal instance inherits only the shared browser-session secret, no provider credentials; each user configures their own model access.
 - A personal instance binds the hub's own listen address and the handoff redirect names it, so the two always agree. Point the hub at loopback (`webserver.host: 127.0.0.1`) to keep user sessions on this machine, or at one concrete LAN address to serve them to the network; an instance cannot be reached at an address the hub does not bind.

@@ -37,7 +37,7 @@
  *
  * @module @deepseek-ai/dsh-login/config
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 /** Default CIDR allowlist of a fresh deployment: private IPv4 space and CGNAT. */
@@ -221,6 +221,46 @@ export function saveLoginConfig(dshHome: string, config: unknown): LoginConfig {
 /** @param value - any JSON value. @returns whether it is a plain object. */
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * Add one name to the deployment file's administrator list, preserving every
+ * other field exactly as the operator wrote it.
+ *
+ * The file is small and already validated by {@link loadLoginConfig}; writing
+ * it back through normalization would expand every default into an explicit
+ * value, which would pin this version's defaults (including a compiled-in
+ * `instances.checkout`) into the deployment.
+ * @param dshHome - the Harness home directory.
+ * @param username - the administrator account name.
+ * @returns the administrator list now recorded.
+ * @throws when the file cannot be read or written, or no longer parses as a JSON object.
+ */
+export function recordAdministrator(dshHome: string, username: string): string[] {
+  const path = configPath(dshHome)
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(readFileSync(path, 'utf8'))
+  } catch (error) {
+    throw new Error(`dsh-login: cannot record an administrator in ${path}: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  if (!isRecord(parsed)) throw new Error(`dsh-login: ${path} is not a JSON object; cannot record an administrator`)
+  const current = Array.isArray(parsed['adminUsers']) ? parsed['adminUsers'].map(String) : []
+  if (current.includes(username)) return current
+  const next = [...current, username]
+  parsed['adminUsers'] = next
+  // A small config still deserves one atomic publish: a crash mid-write would
+  // leave the deployment unloadable, and this write is the proof that the
+  // account may sign in to the hub.
+  const temp = `${path}.${String(process.pid)}.tmp`
+  try {
+    writeFileSync(temp, `${JSON.stringify(parsed, null, 2)}\n`, { mode: 0o600 })
+    renameSync(temp, path)
+  } catch (error) {
+    rmSync(temp, { force: true })
+    throw new Error(`dsh-login: cannot write ${path}: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  return next
 }
 
 /**
