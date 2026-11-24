@@ -44,7 +44,7 @@
 import { createHash } from 'node:crypto'
 import type { IncomingMessage, RequestListener, Server, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-credentials'
 import type {} from '@deepseek-ai/dsh-host-webserver'
@@ -82,7 +82,22 @@ import {
   requestAuthority,
   verifyInnerCookie,
 } from './inner.ts'
-import { loginPage, usersPage } from './page.js'
+import { loginPage, modelsClosedPage, modelsPage, instanceAccountPage, usersPage } from './page.js'
+import {
+  applyModelConfig,
+  applyMyModelDelete,
+  applyMyModels,
+  clearDefaultOps,
+  isProviderId,
+  setDefaultOps,
+  summarizeModelConfig,
+  validateModelConfig,
+  validateMyModels,
+  type DescribedModels,
+  type ModelRpc,
+  type ProviderSummary,
+} from './model-config.ts'
+import { policyFromColumn, readModelPolicy, writeModelPolicy } from './model-policy.ts'
 import { resolveAdminState, selectStore } from './bootstrap.ts'
 
 /**
@@ -113,6 +128,8 @@ const STATE_PATH = '/dsh-login/state'
 const HEALTH_PATH = '/dsh-login/health'
 const ACCOUNT_PATH = '/dsh-login/account'
 const USERS_PATH = '/dsh-login/users'
+const USER_MODELS_PATH = '/dsh-login/users/models'
+const MODELS_PATH = '/dsh-login/models'
 const ENTER_PATH = '/dsh-login/enter'
 const BODY_LIMIT = 64 * 1024
 const INNER_MAX_AGE_DAYS = 30
@@ -139,12 +156,88 @@ const ERRORS = {
   administratorOnly: '仅管理员可访问用户管理',
   selfAction: '不能对当前登录的管理员账号执行该操作',
   unknownAction: '未知操作',
+  adminNoInstance: '管理员直接使用 hub，没有独立环境，不能配置个人模型',
+  modelsDisabled: '管理员尚未允许你自行设置模型参数',
+  modelsReadFailed: '读取当前模型配置失败',
+  modelsTargetMissing: '该账号不存在',
   logoutRedirect: LOGIN_PATH,
 }
 
 /** The Harness home directory of this process. */
 function dshHomeOf(): string {
   return process.env['DSH_HOME'] ?? `${process.env['HOME'] ?? ''}/.dsh`
+}
+
+/** @param value - any JSON value. @returns whether it is a plain object. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * Call one Typert Remote on an instance over HTTP with a browser-session
+ * cookie. The response envelope is `{result: {ok, value} | {ok: false, error}}`.
+ * @param authority - the instance's `host:port`.
+ * @param cookie - the `name=value` browser-session cookie for that authority.
+ * @param method - Typert Remote method, e.g. `settings/describe`.
+ * @param args - the method's single plain-object argument.
+ * @returns the Remote's value.
+ * @throws when HTTP fails or the instance refuses the call.
+ */
+async function callInstanceApi(
+  authority: string,
+  cookie: string,
+  method: string,
+  args: Record<string, unknown>,
+): Promise<unknown> {
+  const response = await fetch(`http://${authority}/api/${method}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie },
+    body: JSON.stringify({
+      type: 'client-request',
+      rpcId: `dsh-login-${String(Date.now())}`,
+      method,
+      payload: { args },
+    }),
+    signal: AbortSignal.timeout(20_000),
+  })
+  if (!response.ok) throw new Error(`实例接口返回 HTTP ${String(response.status)}`)
+  const envelope: unknown = await response.json()
+  const result = isRecord(envelope) ? envelope['result'] : undefined
+  if (!isRecord(result) || result['ok'] !== true) {
+    const error = isRecord(result) && isRecord(result['error']) && typeof result['error']['message'] === 'string'
+      ? result['error']['message']
+      : '实例拒绝了该操作'
+    throw new Error(error)
+  }
+  return result['value']
+}
+
+/**
+ * Read an instance's model directory: `settings/describe` plus the stored
+ * state of every named credential reference.
+ * @param authority - the instance's `host:port`.
+ * @param cookie - the browser-session cookie for that authority.
+ * @returns the providers, their key state, and the current default selection.
+ * @throws when either read fails.
+ */
+async function describeModels(authority: string, cookie: string): Promise<DescribedModels> {
+  const summary = summarizeModelConfig(await callInstanceApi(authority, cookie, 'settings/describe', {}))
+  const named = summary.providers.filter(provider => provider.apiKeyEnv !== '')
+  if (named.length === 0) return summary
+  const credentials = await callInstanceApi(
+    authority,
+    cookie,
+    'credentials/describe',
+    { refs: named.map(provider => provider.apiKeyEnv) },
+  )
+  if (!isRecord(credentials)) return summary
+  const providers: ProviderSummary[] = summary.providers.map((provider) => {
+    const info = credentials[provider.apiKeyEnv]
+    return isRecord(info) && typeof info['configured'] === 'boolean'
+      ? { ...provider, keyConfigured: info['configured'] }
+      : provider
+  })
+  return { ...summary, providers }
 }
 
 /** @param req - the request. @returns its pathname, or `/` when unparsable. */
@@ -632,6 +725,40 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
     return sessions.get(token)?.user
   }
 
+  /**
+   * Mirror the database's per-user model-self-service decision into the
+   * user's own DSH_HOME. The instance reads the mirror fail-closed, so a
+   * missing or failed write keeps the previous denial.
+   * @param username - the account whose policy to mirror.
+   */
+  const mirrorModelPolicy = async (username: string): Promise<void> => {
+    const row = await store.findByUsername(username)
+    await writeModelPolicy(join(cfg.instances.root, username), policyFromColumn(row?.model_self_service))
+  }
+
+  /**
+   * The browser-session cookie the hub mints to call one instance's own API.
+   * @param port - the instance port.
+   * @returns the `name=value` cookie for that instance authority.
+   */
+  const instanceCookie = async (port: number): Promise<string> => {
+    if (innerSecret === undefined) await ensureInnerSecret()
+    if (innerSecret === undefined) throw new Error('无法生成实例访问令牌（签名密钥不可用）')
+    const minted = mintInnerCookie(innerSecret, instanceAuthority(hubBindHost(), port), INNER_MAX_AGE_DAYS)
+    return `${minted.name}=${minted.value}`
+  }
+
+  /**
+   * Call one Typert Remote on a user's instance as the hub.
+   * @param port - the instance port.
+   * @param method - Typert Remote method.
+   * @param args - the method's single plain-object argument.
+   * @returns the Remote's value.
+   */
+  const instanceRpc = async (port: number, method: string, args: Record<string, unknown>): Promise<unknown> => {
+    return callInstanceApi(instanceAuthority(hubBindHost(), port), await instanceCookie(port), method, args)
+  }
+
   /** Set-Cookie to attach to a session-valid response, or `undefined` when one is already valid. */
   const bridgeCookie = (req: IncomingMessage): string | undefined => {
     void ensureInnerSecret()
@@ -745,8 +872,23 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
     presentedToken?: string,
   ): Promise<void> => {
     const hostNoPort = hubBindHost()
+    // Mirror before provisioning (the tenant tree is chowned as a whole) and
+    // again after it (the database is authoritative), so a running or
+    // re-provisioned instance converges on the administrator's decision.
+    try {
+      await mirrorModelPolicy(username)
+    } catch (error) {
+      ctx.logger.warn(`dsh-login: mirroring ${JSON.stringify(username)}'s model policy failed: `
+        + (error instanceof Error ? error.message : String(error)))
+    }
     const port = await manager().ensure(username)
     knownPorts.set(username, port)
+    try {
+      await mirrorModelPolicy(username)
+    } catch (error) {
+      ctx.logger.warn(`dsh-login: mirroring ${JSON.stringify(username)}'s model policy failed: `
+        + (error instanceof Error ? error.message : String(error)))
+    }
     if (innerSecret === undefined) await ensureInnerSecret()
     if (innerSecret === undefined) {
       json(res, 503, { error: '内部错误：无法生成登录令牌，请重试' })
@@ -1082,6 +1224,22 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
             : `账号 ${username} 不存在或状态未变化`)}`)
           return
         }
+        if (action === 'allow-models' || action === 'deny-models') {
+          if (username === viewer || isAdmin(username)) {
+            json(res, 400, { error: ERRORS.adminNoInstance })
+            return
+          }
+          const row = await store.findByUsername(username)
+          if (row === undefined) {
+            json(res, 400, { error: ERRORS.modelsTargetMissing })
+            return
+          }
+          const allow = action === 'allow-models'
+          await store.setModelSelfService(username, allow)
+          await mirrorModelPolicy(username)
+          back(`notice=${encodeURIComponent(`${allow ? '已允许' : '已禁止'} ${username} 自行设置模型`)}`)
+          return
+        }
         if (action === 'delete') {
           const removed = await store.remove(username)
           sessions.dropUser(username)
@@ -1125,6 +1283,162 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
     }))
   }
 
+  /**
+   * `/dsh-login/users/models`: the administrator's per-user model page. It
+   * reads and writes the target user's own instance through that instance's
+   * `/api`, so the hub's settings and every other tenant stay untouched. An
+   * administrator may manage a user's models regardless of the user's
+   * self-service switch.
+   */
+  const handleUserModels = async (req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> => {
+    const viewer = sessionUser(req)
+    if (viewer === undefined) {
+      res.writeHead(302, {
+        location: `${LOGIN_PATH}?next=${encodeURIComponent(`${USER_MODELS_PATH}${url.search}`)}`,
+        'cache-control': 'no-store',
+      })
+      res.end()
+      return
+    }
+    if (!isAdmin(viewer)) {
+      deny(res, 'administrator only', 403)
+      return
+    }
+    const target = cleanUsername(url.searchParams.get('user'))
+    if (target === undefined) {
+      json(res, 400, { error: ERRORS.invalidUsername })
+      return
+    }
+    if (isAdmin(target)) {
+      json(res, 400, { error: ERRORS.adminNoInstance })
+      return
+    }
+    let port: number
+    try {
+      port = await manager().ensure(target)
+      knownPorts.set(target, port)
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      ctx.logger.warn(`dsh-login: preparing ${JSON.stringify(target)}'s instance for model management failed: ${reason}`)
+      json(res, 503, { error: `实例准备失败：${reason}` })
+      return
+    }
+    const action = `${USER_MODELS_PATH}?user=${encodeURIComponent(target)}`
+    const renderPage = (summary: DescribedModels, extra: { notice?: string; error?: string; readError?: string }, status = 200): void => {
+      html(res, status, modelsPage({
+        heading: `${target} 的模型`,
+        lead: '管理员代管：改动只写入该用户自己的实例配置，不影响 hub 或其他用户。',
+        action,
+        providers: summary.providers,
+        ...summary.defaultModel === undefined ? {} : { defaultModel: summary.defaultModel },
+        backHref: USERS_PATH,
+        backLabel: '返回用户管理',
+        ...extra,
+      }))
+    }
+    const authority = instanceAuthority(hubBindHost(), port)
+    if (req.method === 'POST') {
+      if (!originMatchesHost(req.headers.origin, req.headers.host)) {
+        json(res, 403, { error: ERRORS.badOrigin })
+        return
+      }
+      let body: Record<string, unknown> | undefined
+      try {
+        body = await decodeBody(req)
+      } catch {
+        body = undefined
+      }
+      if (body === undefined) {
+        json(res, 400, { error: ERRORS.badBody })
+        return
+      }
+      let summary: DescribedModels
+      try {
+        summary = await describeModels(authority, await instanceCookie(port))
+      } catch (error) {
+        renderPage({ providers: [] }, { error: `${ERRORS.modelsReadFailed}：${error instanceof Error ? error.message : String(error)}` }, 503)
+        return
+      }
+      const rpc: ModelRpc = (method, args) => instanceRpc(port, method, args)
+      const modelAction = typeof body['action'] === 'string' ? body['action'] : ''
+      const providerId = typeof body['providerId'] === 'string' ? body['providerId'].trim() : ''
+      try {
+        if (modelAction === 'add') {
+          const parsed = validateModelConfig(body)
+          if (!parsed.ok) {
+            renderPage(summary, { error: parsed.error }, 400)
+            return
+          }
+          await applyModelConfig(rpc, parsed.value)
+          res.writeHead(303, {
+            location: `${action}&notice=${encodeURIComponent(`已写入 provider ${parsed.value.providerId}（模型 ${parsed.value.modelId}）`)}`,
+            'cache-control': 'no-store',
+          })
+          res.end()
+          return
+        }
+        if (modelAction === 'delete') {
+          if (!isProviderId(providerId)) {
+            renderPage(summary, { error: 'provider 标识不合法' }, 400)
+            return
+          }
+          const existing = summary.providers.find(provider => provider.id === providerId)
+          const wasDefault = summary.defaultModel?.provider === providerId
+          await applyMyModelDelete(rpc, providerId, existing)
+          // A default selection left pointing at a deleted route breaks later
+          // sessions; clearing it falls back to the profile's built-in default.
+          if (wasDefault) await rpc('settings/mutate', { ns: 'agent-default-model', ops: clearDefaultOps(), expectedRevision: undefined })
+          res.writeHead(303, {
+            location: `${action}&notice=${encodeURIComponent(`已删除 provider ${providerId}`)}`,
+            'cache-control': 'no-store',
+          })
+          res.end()
+          return
+        }
+        if (modelAction === 'default') {
+          const model = typeof body['model'] === 'string' ? body['model'].trim() : ''
+          const existing = summary.providers.find(provider => provider.id === providerId)
+          if (!isProviderId(providerId) || existing === undefined) {
+            renderPage(summary, { error: `provider ${providerId} 尚未配置：请先添加` }, 400)
+            return
+          }
+          if (!existing.models.includes(model)) {
+            renderPage(summary, { error: `模型 ${model} 不在 ${providerId} 的已配置模型列表内` }, 400)
+            return
+          }
+          await rpc('settings/mutate', { ns: 'agent-default-model', ops: setDefaultOps(providerId, model), expectedRevision: undefined })
+          res.writeHead(303, {
+            location: `${action}&notice=${encodeURIComponent(`已将 ${providerId} / ${model} 设为默认模型`)}`,
+            'cache-control': 'no-store',
+          })
+          res.end()
+          return
+        }
+        renderPage(summary, { error: ERRORS.unknownAction }, 400)
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        ctx.logger.warn(`dsh-login: the admin model action for ${JSON.stringify(target)} failed: ${reason}`)
+        renderPage(summary, { error: `写入失败：${reason}` }, 503)
+      }
+      return
+    }
+    if (req.method !== 'GET') {
+      json(res, 405, { error: 'method not allowed' })
+      return
+    }
+    try {
+      const summary = await describeModels(authority, await instanceCookie(port))
+      renderPage(summary, {
+        ...(url.searchParams.get('notice') === null ? {} : { notice: url.searchParams.get('notice') ?? '' }),
+        ...(url.searchParams.get('error') === null ? {} : { error: url.searchParams.get('error') ?? '' }),
+      })
+    } catch (error) {
+      renderPage({ providers: [] }, {
+        readError: `${ERRORS.modelsReadFailed}：${error instanceof Error ? error.message : String(error)}`,
+      })
+    }
+  }
+
   /** The gate's own routes under `/dsh-login`. */
   const handleAuthRoute = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const url = new URL(req.url ?? '/', 'http://x')
@@ -1135,6 +1449,10 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
     }
     if (path === REGISTER_PATH && req.method === 'POST') {
       await handleRegister(req, res)
+      return
+    }
+    if (path === USER_MODELS_PATH) {
+      await handleUserModels(req, res, url)
       return
     }
     if (path === USERS_PATH) {
@@ -1338,6 +1656,9 @@ function mountInstanceGate(ctx: Context, cfg: InstanceConfig): void {
   const healthPath = '/dsh-login/health'
   const statePath = '/dsh-login/state'
   const logoutPath = '/dsh-login/logout'
+  const modelsPath = MODELS_PATH
+  const accountPath = '/dsh-login/account'
+  const instanceHome = dshHomeOf()
   let innerSecret: Buffer | undefined
   const consumed = new Map<string, number>()
 
@@ -1465,6 +1786,185 @@ function mountInstanceGate(ctx: Context, cfg: InstanceConfig): void {
     res.end()
   }
 
+  /**
+   * Read this instance's model directory through its own `/api`, reusing the
+   * browser-session cookie the current request presented.
+   * @param req - the authenticated page request.
+   * @returns the providers, key state, and default selection.
+   * @throws when the local API cannot be reached or refuses the call.
+   */
+  const describeOwnModels = async (req: IncomingMessage): Promise<DescribedModels> => {
+    const authority = requestAuthority(req.headers.host)
+    if (authority === undefined) throw new Error('无法确定本实例地址')
+    const name = innerCookieName(authority)
+    const value = parseCookies(req.headers.cookie)[name]
+    if (value === undefined) throw new Error('缺少本实例会话')
+    return describeModels(authority, `${name}=${value}`)
+  }
+
+  /**
+   * Call one Typert Remote on this instance with the current request's own
+   * browser-session cookie.
+   * @param req - the authenticated page request.
+   * @param method - Typert Remote method.
+   * @param args - the method's single plain-object argument.
+   * @returns the Remote's value.
+   */
+  const selfRpc = async (req: IncomingMessage, method: string, args: Record<string, unknown>): Promise<unknown> => {
+    const authority = requestAuthority(req.headers.host)
+    if (authority === undefined) throw new Error('无法确定本实例地址')
+    const name = innerCookieName(authority)
+    const value = parseCookies(req.headers.cookie)[name]
+    if (value === undefined) throw new Error('缺少本实例会话')
+    return callInstanceApi(authority, `${name}=${value}`, method, args)
+  }
+
+  /**
+   * `/dsh-login/models`: the regular user's own「我的模型」page. The whole
+   * surface is closed unless the administrator's mirrored policy file allows
+   * self-service; the mirror is read on every request, so a toggle applies
+   * without restarting the instance.
+   */
+  const handleModels = async (req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> => {
+    if (!await readModelPolicy(instanceHome)) {
+      html(res, 403, modelsClosedPage({ port: cfg.port, backHref: accountPath, backLabel: '返回账户中心' }))
+      return
+    }
+    const render = (
+      status: number,
+      summary: DescribedModels,
+      extra: { notice?: string; error?: string; readError?: string },
+    ): void => {
+      html(res, status, modelsPage({
+        heading: '我的模型',
+        lead: '这里保存的配置只写入你自己的实例；管理员可随时关闭该权限。',
+        action: modelsPath,
+        providers: summary.providers,
+        ...summary.defaultModel === undefined ? {} : { defaultModel: summary.defaultModel },
+        backHref: accountPath,
+        backLabel: '返回账户中心',
+        ...extra,
+      }))
+    }
+    if (req.method === 'POST') {
+      let body: Record<string, unknown> | undefined
+      try {
+        body = await decodeBody(req)
+      } catch {
+        body = undefined
+      }
+      let summary: DescribedModels = { providers: [] }
+      let readError: string | undefined
+      try {
+        summary = await describeOwnModels(req)
+      } catch (error) {
+        readError = `${ERRORS.modelsReadFailed}：${error instanceof Error ? error.message : String(error)}`
+      }
+      if (body === undefined) {
+        render(400, summary, { error: ERRORS.badBody, ...readError === undefined ? {} : { readError } })
+        return
+      }
+      if (!originMatchesHost(req.headers.origin, req.headers.host)) {
+        render(403, summary, { error: ERRORS.badOrigin, ...readError === undefined ? {} : { readError } })
+        return
+      }
+      const modelAction = typeof body['action'] === 'string' ? body['action'] : ''
+      const providerId = typeof body['providerId'] === 'string' ? body['providerId'].trim() : ''
+      const presetId = typeof body['presetId'] === 'string' ? body['presetId'].trim() : ''
+      const rpc: ModelRpc = (method, args) => selfRpc(req, method, args)
+      try {
+        if (modelAction === 'add') {
+          const candidate = presetId !== '' ? presetId : providerId
+          const existing = summary.providers.find(provider => provider.id === candidate)
+          const parsed = validateMyModels(body, existing)
+          if (!parsed.ok) {
+            render(400, summary, { error: parsed.error, ...readError === undefined ? {} : { readError } })
+            return
+          }
+          if (body['kind'] === 'preset' && parsed.value.setDefault !== undefined) {
+            try {
+              const discovered = await selfRpc(req, 'llm/discoverModels', {
+                settingsNs: 'llm-pi-ai',
+                request: { provider: parsed.value.providerId },
+              })
+              if (Array.isArray(discovered) && discovered.length > 0
+                && !discovered.some(model => isRecord(model) && model['id'] === parsed.value.setDefault?.model)) {
+                render(400, summary, { error: `默认模型 ${parsed.value.setDefault.model} 不在 ${parsed.value.providerId} 的模型目录内` })
+                return
+              }
+            } catch {
+              // A catalog-read failure never blocks the user's explicit choice.
+            }
+          }
+          await applyMyModels(rpc, parsed.value)
+          res.writeHead(303, {
+            location: `${modelsPath}?notice=${encodeURIComponent(`已保存 provider ${parsed.value.providerId}`)}`,
+            'cache-control': 'no-store',
+          })
+          res.end()
+          return
+        }
+        if (modelAction === 'delete') {
+          if (!isProviderId(providerId)) {
+            render(400, summary, { error: 'provider 标识不合法', ...readError === undefined ? {} : { readError } })
+            return
+          }
+          const existing = summary.providers.find(provider => provider.id === providerId)
+          const wasDefault = summary.defaultModel?.provider === providerId
+          await applyMyModelDelete(rpc, providerId, existing)
+          if (wasDefault) await rpc('settings/mutate', { ns: 'agent-default-model', ops: clearDefaultOps(), expectedRevision: undefined })
+          res.writeHead(303, {
+            location: `${modelsPath}?notice=${encodeURIComponent(`已删除 provider ${providerId}`)}`,
+            'cache-control': 'no-store',
+          })
+          res.end()
+          return
+        }
+        if (modelAction === 'default') {
+          const model = typeof body['model'] === 'string' ? body['model'].trim() : ''
+          const existing = summary.providers.find(provider => provider.id === providerId)
+          if (!isProviderId(providerId) || existing === undefined) {
+            render(400, summary, { error: `provider ${providerId} 尚未配置：请先添加`, ...readError === undefined ? {} : { readError } })
+            return
+          }
+          if (!existing.models.includes(model)) {
+            render(400, summary, { error: `模型 ${model} 不在 ${providerId} 的已配置模型列表内` })
+            return
+          }
+          await rpc('settings/mutate', { ns: 'agent-default-model', ops: setDefaultOps(providerId, model), expectedRevision: undefined })
+          res.writeHead(303, {
+            location: `${modelsPath}?notice=${encodeURIComponent(`已将 ${providerId} / ${model} 设为默认模型`)}`,
+            'cache-control': 'no-store',
+          })
+          res.end()
+          return
+        }
+        render(400, summary, { error: ERRORS.unknownAction })
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        ctx.logger.warn(`dsh-login: the self-service model action failed: ${reason}`)
+        render(503, summary, { error: `写入失败：${reason}`, ...readError === undefined ? {} : { readError } })
+      }
+      return
+    }
+    if (req.method !== 'GET') {
+      json(res, 405, { error: 'method not allowed' })
+      return
+    }
+    let summary: DescribedModels = { providers: [] }
+    let readError: string | undefined
+    try {
+      summary = await describeOwnModels(req)
+    } catch (error) {
+      readError = `${ERRORS.modelsReadFailed}：${error instanceof Error ? error.message : String(error)}`
+    }
+    render(200, summary, {
+      ...(url.searchParams.get('notice') === null ? {} : { notice: url.searchParams.get('notice') ?? '' }),
+      ...(url.searchParams.get('error') === null ? {} : { error: url.searchParams.get('error') ?? '' }),
+      ...readError === undefined ? {} : { readError },
+    })
+  }
+
   ctx.webServer.register({
     kind: 'prefix',
     path: '/dsh-login',
@@ -1483,6 +1983,31 @@ function mountInstanceGate(ctx: Context, cfg: InstanceConfig): void {
         const cookies = authority === undefined ? [] : [clearCookieHeader(innerCookieName(authority))]
         res.writeHead(302, { location: cfg.hubBase, 'set-cookie': cookies, 'cache-control': 'no-store' })
         res.end()
+        return
+      }
+      if (path === modelsPath) {
+        const url = new URL(req.url ?? '/', 'http://x')
+        handleModels(req, res, url).catch((error: unknown) => {
+          ctx.logger.error(`dsh-login: the models page failed: ${error instanceof Error ? error.message : String(error)}`)
+          if (!res.headersSent) json(res, 500, { error: 'internal error' })
+          else res.end()
+        })
+        return
+      }
+      if (path === accountPath && req.method === 'GET') {
+        void (async () => {
+          const allowed = await readModelPolicy(instanceHome)
+          html(res, 200, instanceAccountPage({
+            port: cfg.port,
+            allowSelfService: allowed,
+            modelsHref: modelsPath,
+            logoutHref: logoutPath,
+          }))
+        })().catch((error: unknown) => {
+          ctx.logger.error(`dsh-login: the account page failed: ${error instanceof Error ? error.message : String(error)}`)
+          if (!res.headersSent) json(res, 500, { error: 'internal error' })
+          else res.end()
+        })
         return
       }
       json(res, 404, { error: 'not found' })

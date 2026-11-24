@@ -32,6 +32,10 @@ window.__ModuleLoader__.load({
 		const USERS_ID = 'dsh-login/users';
 		/** The type discriminator `sidebarRight.openTab()` names. */
 		const USERS_KIND = 'dsh-login-users';
+		/** The regular user's model page seat. */
+		const MODELS_ID = 'dsh-login/models';
+		/** The type discriminator for the model page. */
+		const MODELS_KIND = 'dsh-login-models';
 		/** This half's copy namespace. */
 		const NS = 'dshLogin';
 
@@ -39,11 +43,17 @@ window.__ModuleLoader__.load({
 			'users.title': '用户管理',
 			'users.description': '审批注册账号、拒绝或删除用户',
 			'users.frameTitle': '用户管理',
+			'models.title': '我的模型',
+			'models.description': '添加或修改模型提供方与 API 密钥（需管理员批准）',
+			'models.frameTitle': '我的模型',
 		};
 		const en = {
 			'users.title': 'User management',
 			'users.description': 'Approve registrations, reject or remove users',
 			'users.frameTitle': 'User management',
+			'models.title': 'My models',
+			'models.description': 'Add or change model providers and API keys (administrator approval required)',
+			'models.frameTitle': 'My models',
 		};
 
 		/**
@@ -72,34 +82,85 @@ window.__ModuleLoader__.load({
 		}
 
 		/**
+		 * The regular user's model page: the gated console served by this
+		 * instance, which enforces the administrator's policy switch.
+		 * @param props - framework-bound tab props carrying the copy seat.
+		 * @returns the embedded model page.
+		 */
+		function ModelsBody(props) {
+			const t = props.t === undefined ? (key) => key : props.t;
+			const frame = {
+				flex: '1 1 auto',
+				width: '100%',
+				height: '100%',
+				minHeight: '360px',
+				border: '0',
+				background: 'transparent',
+			};
+			return react.createElement('div', {
+				'data-dsh-login-models': '',
+				style: { display: 'flex', width: '100%', height: '100%', minHeight: '360px' },
+			}, react.createElement('iframe', {
+				src: '/dsh-login/models',
+				title: t('models.frameTitle'),
+				style: frame,
+			}));
+		}
+
+		/**
+		 * Register the page type, its guide capsule, and its body.
+		 * @param ctx - the client plugin context.
+		 * @param t - namespace-bound translate for the type's copy.
+		 * @param id - registry id and slot key.
+		 * @param kind - the tab type discriminator.
+		 * @param titleKey - copy key for the tab title.
+		 * @param descriptionKey - copy key for the guide description.
+		 * @param Body - the tab body component.
+		 * @returns one disposer releasing every registration.
+		 */
+		function registerPage(ctx, t, id, kind, titleKey, descriptionKey, Body) {
+			const disposers = [
+				ctx.sidebarRightTabs.register({
+					id,
+					kind,
+					priority: 'extension',
+					title: () => t(titleKey),
+					guide: [{
+						id,
+						order: 30,
+						title: () => t(titleKey),
+						description: () => t(descriptionKey),
+					}],
+				}),
+				ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+					name: 'sidebar.right.pane.tab',
+					key: id,
+					locale: NS,
+				}, Body)),
+			];
+			return () => {
+				for (const dispose of disposers.reverse()) dispose();
+			};
+		}
+
+		/**
 		 * Register the page type, its guide capsule, and its body.
 		 * @param ctx - the client plugin context.
 		 * @param t - namespace-bound translate for the type's copy.
 		 * @returns one disposer releasing every registration.
 		 */
 		function registerAdminConsole(ctx, t) {
-			const disposers = [
-				ctx.sidebarRightTabs.register({
-					id: USERS_ID,
-					kind: USERS_KIND,
-					priority: 'extension',
-					title: () => t('users.title'),
-					guide: [{
-						id: USERS_ID,
-						order: 30,
-						title: () => t('users.title'),
-						description: () => t('users.description'),
-					}],
-				}),
-				ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
-					name: 'sidebar.right.pane.tab',
-					key: USERS_ID,
-					locale: NS,
-				}, UsersBody)),
-			];
-			return () => {
-				for (const dispose of disposers.reverse()) dispose();
-			};
+			return registerPage(ctx, t, USERS_ID, USERS_KIND, 'users.title', 'users.description', UsersBody);
+		}
+
+		/**
+		 * Register the regular user's model page.
+		 * @param ctx - the client plugin context.
+		 * @param t - namespace-bound translate for the type's copy.
+		 * @returns one disposer releasing every registration.
+		 */
+		function registerModels(ctx, t) {
+			return registerPage(ctx, t, MODELS_ID, MODELS_KIND, 'models.title', 'models.description', ModelsBody);
 		}
 
 		/**
@@ -125,9 +186,13 @@ window.__ModuleLoader__.load({
 					// Offline or logged out: contribute nothing.
 					state = undefined;
 				}
-				if (state === undefined || state.admin !== true) return () => {};
+				if (state === undefined) return () => {};
+				// A regular user's instance contributes the gated model page; the
+				// hub (where an administrator signs in) contributes the console.
+				if (state.instance === true && state.authenticated === true) return registerModels(ctx, t);
+				if (state.admin !== true) return () => {};
 				return registerAdminConsole(ctx, t);
-			}, 'dsh-login: admin right-Sidebar console');
+			}, 'dsh-login: right-Sidebar contributions');
 		}
 
 		exports.apply = apply;

@@ -42,6 +42,19 @@ import { isUsername, saveLoginConfig } from './config.ts'
 
 const INSTANCE_JSON = 'instance.json'
 
+/**
+ * The regular-user instance's own profile patch.
+ *
+ * A tenant edits models only through the gated「我的模型」page, which honours
+ * the administrator's mirrored policy; the native Settings > Models section
+ * would bypass that switch, so it is disabled. The server-side model settings
+ * plugin stays mounted for the gated page's writes.
+ */
+export const INSTANCE_PROFILE_PATCH = `# A regular user edits models only through the gated dsh-login page.
+- id: ui-settings-models
+  disabled: true
+`
+
 /** The package an instance profile depends on and lists as a bundle. */
 export const LOGIN_PACKAGE_NAME = '@deepseek-ai/dsh-login'
 
@@ -818,6 +831,7 @@ export class InstanceManager {
     } else {
       this.options.logger.warn(`dsh-login: instance ${username} (port ${String(record.port)}) is not answering; respawning`)
     }
+    await this.ensureInstanceProfilePatch(dir)
     const account = await this.prepareTenantHome(username, dir)
     const pid = await this.spawn(username, dir, record.port, account)
     await writeFile(this.instanceFile(username), `${JSON.stringify({
@@ -845,6 +859,19 @@ export class InstanceManager {
     if (typeof process.getuid === 'function' && process.getuid() !== 0) {
       throw new Error('dsh-login: instances.isolation "uid" requires the hub to run as root')
     }
+  }
+
+  /**
+   * Upgrade an instance profile whose patch is still the empty list written by
+   * older provisioning, so the native model settings section is disabled for
+   * instances created before the gated page existed. A user-customized patch
+   * is never overwritten.
+   * @param dir - the tenant's DSH_HOME.
+   */
+  private async ensureInstanceProfilePatch(dir: string): Promise<void> {
+    const path = join(dir, 'profiles', 'web', 'cordis.patch.yml')
+    const text = await readFile(path, 'utf8').catch(() => undefined)
+    if (text !== undefined && text.trim() === '[]') await writeFile(path, INSTANCE_PROFILE_PATCH)
   }
 
   /**
@@ -980,7 +1007,7 @@ export class InstanceManager {
     }, null, 2)}\n`)
     await writeFile(join(profileDir, 'pnpm-workspace.yaml'), PROFILE_PNPM_WORKSPACE)
     await writeFile(join(profileDir, '.npmrc'), PACKAGE_IMPORT_NPMRC)
-    await writeFile(join(profileDir, 'cordis.patch.yml'), '[]\n')
+    await writeFile(join(profileDir, 'cordis.patch.yml'), INSTANCE_PROFILE_PATCH)
     saveLoginConfig(dir, {
       instance: true,
       port,

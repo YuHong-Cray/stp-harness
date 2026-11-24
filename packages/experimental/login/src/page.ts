@@ -10,6 +10,8 @@
  * right-sidebar tab.
  */
 import type { AccountRow } from './store.ts'
+import type { DefaultModelSelection, ProviderSummary } from './model-config.ts'
+import { KNOWN_APIS, listPresets } from './provider-presets.ts'
 
 const LOGO_SVG = `<svg width="40" height="40" viewBox="0 0 48 48" fill="none" aria-hidden="true">
   <defs>
@@ -487,7 +489,12 @@ function statusLabel(status: string): { label: string; tone: 'approved' | 'pendi
  * @param tone - the button's CSS modifier.
  * @returns the form markup.
  */
-function actionForm(username: string, action: 'approve' | 'reject' | 'delete', label: string, tone: 'ok' | 'no' | 'del'): string {
+function actionForm(
+  username: string,
+  action: 'approve' | 'reject' | 'delete' | 'allow-models' | 'deny-models',
+  label: string,
+  tone: 'ok' | 'no' | 'del',
+): string {
   const confirm = action === 'delete'
     ? ' onsubmit="return confirm(\'确定删除该账号？其登录会话和独立环境也会被清除。\')"'
     : ''
@@ -495,6 +502,27 @@ function actionForm(username: string, action: 'approve' | 'reject' | 'delete', l
     + `<input type="hidden" name="action" value="${action}" />`
     + `<input type="hidden" name="username" value="${escapeHtml(username)}" />`
     + `<button type="submit" class="${tone}">${label}</button></form>`
+}
+
+/** @param value - the raw `model_self_service` column. @returns whether it is an explicit allow. */
+function allowsModels(value: unknown): boolean {
+  return value === 1 || value === '1' || value === true
+}
+
+/**
+ * @param account - one listed account.
+ * @param viewer - the signed-in administrator.
+ * @returns the self-service model column: the switch and the console link.
+ */
+function modelCell(account: AccountRow, viewer: string): string {
+  if (account.username === viewer) return '<span class="self">当前账号</span>'
+  const allow = allowsModels(account.model_self_service)
+  const toggle = allow
+    ? actionForm(account.username, 'deny-models', '禁止自行设置', 'no')
+    : actionForm(account.username, 'allow-models', '允许自行设置', 'ok')
+  const configure = `<a class="link" href="/dsh-login/users/models?user=${encodeURIComponent(account.username)}">配置模型</a>`
+  return `<span class="tag ${allow ? 'allow' : 'deny'}">${allow ? '已允许' : '已禁止'}</span>`
+    + `<div class="ops">${toggle}${configure}</div>`
 }
 
 /**
@@ -513,7 +541,7 @@ function rowActions(account: AccountRow, viewer: string): string {
 
 /**
  * Render the administrator's account console: every account, its approval
- * state, and the actions that change it.
+ * state, its self-service model switch, and the actions that change them.
  * @param options - the accounts, the viewer, and the previous action's result.
  * @returns the page HTML.
  */
@@ -521,12 +549,13 @@ export function usersPage(options: UsersPageOptions): string {
   const { accounts, viewer, notice = '', error = '' } = options
   const pending = accounts.filter(account => account.status === 'pending').length
   const rows = accounts.length === 0
-    ? '<tr><td colspan="5" class="muted">还没有账号。</td></tr>'
+    ? '<tr><td colspan="6" class="muted">还没有账号。</td></tr>'
     : accounts.map((account) => {
       const tone = statusLabel(account.status)
       return '<tr>'
         + `<td class="u">${escapeHtml(account.username)}</td>`
         + `<td><span class="tag ${tone.tone}">${tone.label}</span></td>`
+        + `<td>${modelCell(account, viewer)}</td>`
         + `<td>${formatWhen(account.created_at)}</td>`
         + `<td>${formatWhen(account.last_login_at)}</td>`
         + `<td><div class="ops">${rowActions(account, viewer)}</div></td>`
@@ -565,6 +594,8 @@ export function usersPage(options: UsersPageOptions): string {
   td.u{font-weight:600}
   .tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11.5px;border:1px solid}
   .tag.approved{color:#3ecf8e;border-color:rgba(62,207,142,.4);background:rgba(62,207,142,.08)}
+  .tag.allow{color:#3ecf8e;border-color:rgba(62,207,142,.4);background:rgba(62,207,142,.08)}
+  .tag.deny{color:#8b94a7;border-color:#303949;background:#141a26}
   .tag.pending{color:#ffd97a;border-color:rgba(255,217,122,.4);background:rgba(255,217,122,.08)}
   .tag.rejected{color:#ff9d94;border-color:rgba(255,157,148,.4);background:rgba(255,157,148,.08)}
   .ops{display:flex;gap:6px;flex-wrap:wrap}
@@ -576,6 +607,8 @@ export function usersPage(options: UsersPageOptions): string {
   button.no{color:#ffd97a;border-color:rgba(255,217,122,.45)}
   button.del{color:#ff9d94;border-color:rgba(255,157,148,.45)}
   .self{color:#5b6478;font-size:12px}
+  .link{color:#aab8ff;font-size:12px;text-decoration:none}
+  .link:hover{text-decoration:underline}
   .muted{color:#5b6478}
   @media (max-width:520px){body{padding:12px}th,td{padding:8px 9px}}
 </style></head>
@@ -585,9 +618,283 @@ export function usersPage(options: UsersPageOptions): string {
   ${banners}
   <p class="sum">共 ${String(accounts.length)} 个账号，其中 ${String(pending)} 个待审批。</p>
   <div class="table-wrap"><table>
-    <thead><tr><th>用户名</th><th>状态</th><th>注册时间</th><th>最近登录</th><th>操作</th></tr></thead>
+    <thead><tr><th>用户名</th><th>状态</th><th>自行设置模型</th><th>注册时间</th><th>最近登录</th><th>操作</th></tr></thead>
     <tbody>${rows}</tbody>
   </table></div>
+</main></body></html>
+`
+}
+
+/** The shared model-management page state, used by the user page and the administrator page. */
+export interface ModelsPageOptions {
+  /** Page heading, e.g.「我的模型」or「<user> 的模型」. */
+  readonly heading: string
+  /** One-line explanation under the heading. */
+  readonly lead: string
+  /** Form target: `/dsh-login/models` or `/dsh-login/users/models?user=…`. */
+  readonly action: string
+  /** The provider directory read from the target instance. */
+  readonly providers: readonly ProviderSummary[]
+  /** The target instance's current default selection. */
+  readonly defaultModel?: DefaultModelSelection
+  /** Result of the action that redirected here. */
+  readonly notice?: string
+  /** Failure the action reported. */
+  readonly error?: string
+  /** Why the directory could not be read (the add form stays usable). */
+  readonly readError?: string
+  /** Back link target. */
+  readonly backHref: string
+  /** Back link label. */
+  readonly backLabel: string
+}
+
+/** @param value - a provider API key reference. @returns whether it is set. */
+function hasKey(provider: ProviderSummary): boolean {
+  return provider.keyConfigured === true
+}
+
+/**
+ * @param providers - the configured providers.
+ * @param defaultModel - the current default selection.
+ * @param action - the form target.
+ * @returns one table row per provider, with its default and delete forms.
+ */
+function providerRows(providers: readonly ProviderSummary[], defaultModel: DefaultModelSelection | undefined, action: string): string {
+  if (providers.length === 0) return '<tr><td colspan="6" class="muted">还没有配置任何模型提供方。</td></tr>'
+  return providers.map((provider) => {
+    const selectedModel = defaultModel !== undefined && defaultModel.provider === provider.id
+      ? defaultModel.model
+      : undefined
+    const defaultBadge = selectedModel !== undefined ? '<span class="tag approved">当前默认</span>' : '—'
+    const models = provider.models.length === 0
+      ? '<span class="muted">目录默认</span>'
+      : provider.models.map(model => `<code>${escapeHtml(model)}</code>`).join(' ')
+    const defaultForm = provider.models.length === 0
+      ? ''
+      : `<form method="post" action="${escapeHtml(action)}" class="inline">`
+        + '<input type="hidden" name="action" value="default" />'
+        + `<input type="hidden" name="providerId" value="${escapeHtml(provider.id)}" />`
+        + `<select name="model">${provider.models.map(model => `<option value="${escapeHtml(model)}"${selectedModel === model ? ' selected' : ''}>${escapeHtml(model)}</option>`).join('')}</select>`
+        + '<button type="submit">设为默认</button></form>'
+    const deleteForm = `<form method="post" action="${escapeHtml(action)}" class="inline" onsubmit="return confirm('确定删除该模型提供方？已保存的 API 密钥也会被清除。')">`
+      + '<input type="hidden" name="action" value="delete" />'
+      + `<input type="hidden" name="providerId" value="${escapeHtml(provider.id)}" />`
+      + '<button type="submit" class="del">删除</button></form>'
+    return '<tr>'
+      + `<td class="u">${escapeHtml(provider.id)}</td>`
+      + `<td><div class="muted">${escapeHtml(provider.api)}</div><div class="muted">${escapeHtml(provider.baseURL)}</div></td>`
+      + `<td>${models}</td>`
+      + `<td>${provider.apiKeyEnv === '' ? '<span class="muted">无</span>' : (hasKey(provider) ? `<span class="tag approved">已保存</span><div class="muted">${escapeHtml(provider.apiKeyEnv)}</div>` : `<span class="tag deny">未保存</span><div class="muted">${escapeHtml(provider.apiKeyEnv)}</div>`)}</td>`
+      + `<td>${defaultBadge}</td>`
+      + `<td><div class="ops">${defaultForm}${deleteForm}</div></td>`
+      + '</tr>'
+  }).join('')
+}
+
+/**
+ * @param action - the form target.
+ * @returns the add-provider form (preset and custom fields in one form).
+ */
+function addProviderForm(action: string): string {
+  const presets = listPresets()
+  const presetOptions = presets
+    .map(preset => `<option value="${escapeHtml(preset.id)}">${escapeHtml(preset.name)}（${escapeHtml(preset.id)}）</option>`)
+    .join('')
+  const apiOptions = KNOWN_APIS.map(api => `<option value="${escapeHtml(api)}">${escapeHtml(api)}</option>`).join('')
+  return `<form method="post" action="${escapeHtml(action)}" class="add">
+  <h2>添加模型提供方</h2>
+  <p class="sub">内置模型公司只需粘贴官方 API 密钥；其他服务使用「自定义」，填写协议、地址和模型 ID。</p>
+  <div class="radios">
+    <label><input type="radio" name="kind" value="preset" checked /> 内置模型公司</label>
+    <label><input type="radio" name="kind" value="custom" /> 自定义</label>
+  </div>
+  <div class="field"><label for="presetId">模型公司</label><select id="presetId" name="presetId">${presetOptions}</select></div>
+  <div class="field"><label for="apiKey">API 密钥（内置模型公司必填；自定义可留空沿用已保存密钥）</label>
+    <input id="apiKey" name="apiKey" type="password" autocomplete="new-password" placeholder="粘贴官网签发的原始密钥" /></div>
+  <fieldset>
+    <legend>自定义提供方（仅「自定义」时使用）</legend>
+    <div class="field"><label for="providerId">提供方标识（2-32 位小写字母/数字/连字符）</label><input id="providerId" name="providerId" type="text" autocomplete="off" /></div>
+    <div class="field"><label for="displayName">显示名（可选）</label><input id="displayName" name="displayName" type="text" autocomplete="off" /></div>
+    <div class="field"><label for="api">协议</label><select id="api" name="api">${apiOptions}</select></div>
+    <div class="field"><label for="baseURL">API 地址（http(s)://）</label><input id="baseURL" name="baseURL" type="text" autocomplete="off" placeholder="https://…/v1" /></div>
+    <div class="field"><label for="models">模型 ID（多个用逗号或换行分隔）</label><textarea id="models" name="models" rows="2"></textarea></div>
+  </fieldset>
+  <div class="field"><label><input type="checkbox" name="setDefault" value="true" /> 同时设为默认模型</label>
+    <input name="defaultModel" type="text" autocomplete="off" placeholder="默认模型 ID（勾选时必填）" /></div>
+  <button class="primary" type="submit">保存</button>
+</form>`
+}
+
+/**
+ * Render the model-management page shared by「我的模型」and the administrator's
+ * per-user model page.
+ * @param options - the heading, target action, provider directory, and results.
+ * @returns the page HTML.
+ */
+export function modelsPage(options: ModelsPageOptions): string {
+  const { heading, lead, action, providers, defaultModel, notice = '', error = '', readError = '', backHref, backLabel } = options
+  const banners = [
+    notice === '' ? '' : `<div class="banner ok" role="status">${escapeHtml(notice)}</div>`,
+    error === '' ? '' : `<div class="banner err" role="alert">${escapeHtml(error)}</div>`,
+    readError === '' ? '' : `<div class="banner warn" role="alert">${escapeHtml(readError)}</div>`,
+  ].join('')
+  const defaultText = defaultModel === undefined ? '未设置' : `${defaultModel.provider} / ${defaultModel.model}`
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex" />
+<title>${escapeHtml(heading)} · STP Harness</title>
+<style>
+  :root{color-scheme:dark}
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{background:#0b0e14;color:#e8ebf2;padding:16px;
+    font:14px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+  h1{margin:0 0 4px;font-size:16px;font-weight:650}
+  h2{margin:0 0 4px;font-size:14px;font-weight:650}
+  .lead{margin:0 0 12px;color:#8b94a7;font-size:12.5px}
+  .back{margin:0 0 12px;font-size:12.5px}
+  .back a{color:#aab8ff;text-decoration:none}
+  .banner{border-radius:9px;padding:8px 11px;font-size:12.5px;margin:0 0 12px}
+  .banner.ok{background:rgba(62,207,142,.10);border:1px solid rgba(62,207,142,.35);color:#3ecf8e}
+  .banner.err{background:#2a1518;border:1px solid #5c2b30;color:#ff9d94}
+  .banner.warn{background:#2a2213;border:1px solid #57431d;color:#ffd97a}
+  .sum{margin:0 0 12px;color:#8b94a7;font-size:12.5px}
+  .table-wrap{overflow-x:auto;border:1px solid #232936;border-radius:12px;margin-bottom:16px}
+  table{border-collapse:collapse;width:100%;min-width:720px}
+  th,td{padding:9px 12px;text-align:left;border-bottom:1px solid #1b2230;vertical-align:middle;white-space:nowrap}
+  th{background:#0d1017;color:#8b94a7;font-size:11.5px;font-weight:600;letter-spacing:.4px}
+  tr:last-child td{border-bottom:0}
+  td.u{font-weight:600}
+  code{background:#141a26;border:1px solid #232936;border-radius:5px;padding:1px 5px;font-size:11.5px}
+  .tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11.5px;border:1px solid}
+  .tag.approved{color:#3ecf8e;border-color:rgba(62,207,142,.4);background:rgba(62,207,142,.08)}
+  .tag.deny{color:#8b94a7;border-color:#303949;background:#141a26}
+  .ops{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+  .ops form,form.inline{display:inline-flex;gap:4px;margin:0;align-items:center}
+  button{font:inherit;font-size:12px;padding:3px 9px;border-radius:7px;border:1px solid #303949;
+    background:#1a2030;color:#c3cdf8;cursor:pointer}
+  button:hover{background:#222a3d}
+  button.del{color:#ff9d94;border-color:rgba(255,157,148,.45)}
+  button.primary{width:100%;height:40px;margin-top:6px;border:0;border-radius:10px;color:#fff;
+    background:linear-gradient(135deg,#5b7cfa,#4463ef);font-size:14px;font-weight:650}
+  select,input[type=text],input[type=password],textarea{width:100%;background:#0d1017;color:#e8ebf2;
+    border:1px solid #303949;border-radius:8px;padding:7px 9px;font:inherit;font-size:13px}
+  table select{width:auto;min-width:140px}
+  textarea{resize:vertical}
+  .field{margin-bottom:10px}
+  .field label{display:block;color:#8b94a7;font-size:12px;margin-bottom:4px}
+  .field label input[type=checkbox]{width:auto;margin-right:6px}
+  .radios{display:flex;gap:16px;margin-bottom:10px;font-size:13px;color:#c3cdf8}
+  .radios input{width:auto;margin-right:4px}
+  fieldset{border:1px solid #232936;border-radius:10px;padding:10px 12px;margin:0 0 10px}
+  legend{color:#8b94a7;font-size:12px;padding:0 6px}
+  .add{border:1px solid #232936;border-radius:12px;padding:14px;max-width:680px}
+  .sub{margin:0 0 10px;color:#5b6478;font-size:12px}
+  .muted{color:#5b6478;font-size:12px}
+  @media (max-width:520px){body{padding:12px}th,td{padding:8px 9px}}
+</style></head>
+<body><main>
+  <h1>${escapeHtml(heading)}</h1>
+  <p class="lead">${escapeHtml(lead)}</p>
+  <p class="back"><a href="${escapeHtml(backHref)}">← ${escapeHtml(backLabel)}</a></p>
+  ${banners}
+  <p class="sum">已配置 ${String(providers.length)} 个提供方；当前默认：<b>${escapeHtml(defaultText)}</b></p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>提供方</th><th>协议 / 地址</th><th>模型</th><th>API 密钥</th><th>默认</th><th>操作</th></tr></thead>
+    <tbody>${providerRows(providers, defaultModel, action)}</tbody>
+  </table></div>
+  ${addProviderForm(action)}
+</main></body></html>
+`
+}
+
+/** The state of the「管理员已关闭」page a denied user sees. */
+export interface ModelsClosedPageOptions {
+  /** The instance port, or 0 when unknown. */
+  readonly port: number
+  /** Back link target. */
+  readonly backHref: string
+  /** Back link label. */
+  readonly backLabel: string
+}
+
+/**
+ * Render the page a regular user sees when the administrator has not allowed
+ * self-service model configuration.
+ * @param options - the port and back link.
+ * @returns the page HTML.
+ */
+export function modelsClosedPage(options: ModelsClosedPageOptions): string {
+  const port = options.port > 0 ? `端口 ${String(options.port)}` : '端口未知'
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex" /><title>模型设置已关闭 · STP Harness</title>
+<style>
+  :root{color-scheme:dark}html,body{margin:0}
+  body{min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0e14;color:#e8ebf2;padding:24px;
+    font:14px/1.6 ui-sans-serif,system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+  .c{width:min(460px,100%);background:#11141c;border:1px solid #232936;border-radius:14px;padding:20px}
+  h1{margin:0 0 10px;font-size:16px}
+  .warn{background:#2a2213;border:1px solid #57431d;color:#ffd97a;border-radius:9px;padding:10px 12px;font-size:13px}
+  .muted{color:#8b94a7;font-size:12.5px;margin-top:10px}
+  a{color:#aab8ff;text-decoration:none}
+</style></head>
+<body><main class="c">
+  <h1>模型设置已关闭</h1>
+  <div class="warn">管理员尚未允许你自行设置模型：当前环境（${escapeHtml(port)}）不能添加或更改模型提供方与 API 密钥。</div>
+  <p class="muted">请联系管理员在「用户管理」中开启「允许自行设置模型」，或让管理员直接为你配置。</p>
+  <p class="muted"><a href="${escapeHtml(options.backHref)}">← ${escapeHtml(options.backLabel)}</a></p>
+</main></body></html>
+`
+}
+
+/** The instance account centre state. */
+export interface InstanceAccountPageOptions {
+  /** The instance port, or 0 when unknown. */
+  readonly port: number
+  /** Whether the administrator allows self-service model configuration. */
+  readonly allowSelfService: boolean
+  /** The「我的模型」link target. */
+  readonly modelsHref: string
+  /** The logout link target. */
+  readonly logoutHref: string
+}
+
+/**
+ * Render a regular user's instance account centre: the environment, the
+ * self-service model state, and the entry points.
+ * @param options - the port, policy state, and links.
+ * @returns the page HTML.
+ */
+export function instanceAccountPage(options: InstanceAccountPageOptions): string {
+  const allow = options.allowSelfService
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex" /><title>账户 · STP Harness</title>
+<style>
+  :root{color-scheme:dark}html,body{margin:0}
+  body{min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0e14;color:#e8ebf2;padding:24px;
+    font:14px/1.6 ui-sans-serif,system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+  .c{width:min(460px,100%);background:#11141c;border:1px solid #232936;border-radius:14px;padding:22px}
+  h1{margin:0 0 14px;font-size:17px}
+  .row{display:flex;gap:10px;margin:9px 0;font-size:13.5px}
+  .row b{min-width:96px;color:#8b94a7;font-weight:500}
+  .tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11.5px;border:1px solid}
+  .tag.approved{color:#3ecf8e;border-color:rgba(62,207,142,.4);background:rgba(62,207,142,.08)}
+  .tag.deny{color:#ffd97a;border-color:rgba(255,217,122,.4);background:rgba(255,217,122,.08)}
+  .muted{color:#8b94a7;font-size:12.5px}
+  a.btn{display:inline-block;margin-top:10px;margin-right:8px;padding:7px 13px;border-radius:9px;background:#4463ef;color:#fff;text-decoration:none;font-size:13px}
+  a.alt{background:#1a2030;color:#aab8ff}
+</style></head>
+<body><main class="c">
+  <h1>账户中心</h1>
+  <div class="row"><b>当前环境</b><span>独立实例${options.port > 0 ? `（端口 ${String(options.port)}）` : ''}</span></div>
+  <div class="row"><b>自行设置模型</b><span class="tag ${allow ? 'approved' : 'deny'}">${allow ? '已允许' : '已禁止'}</span></div>
+  ${allow ? '<p class="muted">你可以自行添加或更改模型提供方与 API 密钥。</p>' : '<p class="muted">如需修改模型，请联系管理员在「用户管理」中开启，或让管理员代为配置。</p>'}
+  ${allow ? `<a class="btn" href="${escapeHtml(options.modelsHref)}">我的模型</a>` : ''}
+  <a class="btn alt" href="${escapeHtml(options.logoutHref)}">退出登录</a>
 </main></body></html>
 `
 }

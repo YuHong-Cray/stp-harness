@@ -63,8 +63,9 @@ An administrator adds more administrators by editing `adminUsers` and registerin
 <a id="what-you-get"></a>
 ### What you get
 
-- `/dsh-login/login`, `/dsh-login/register`, `/dsh-login/logout`, `/dsh-login/account`, `/dsh-login/users`, `/dsh-login/enter`, `/dsh-login/state` and `/dsh-login/health` on the hub. A regular user's page request continues through `/dsh-login/enter`, which ensures the instance and mints a fresh handoff instead of redirecting to a bare instance port.
-- A right-Sidebar user-management console for administrators: approve pending registrations, reject or remove accounts. Removing an account also revokes its gate sessions and deletes its personal instance.
+- `/dsh-login/login`, `/dsh-login/register`, `/dsh-login/logout`, `/dsh-login/account`, `/dsh-login/users`, `/dsh-login/users/models`, `/dsh-login/enter`, `/dsh-login/state` and `/dsh-login/health` on the hub, plus `/dsh-login/models` and `/dsh-login/account` on each regular user's instance. A regular user's page request continues through `/dsh-login/enter`, which ensures the instance and mints a fresh handoff instead of redirecting to a bare instance port.
+- A right-Sidebar user-management console for administrators: approve pending registrations, reject or remove accounts, allow or deny each account's self-service model configuration, and manage a user's models directly. Removing an account also revokes its gate sessions and deletes its personal instance.
+- A gated「我的模型」page on each regular user's instance. The native Settings → Models section is disabled there, so model changes follow the administrator's per-user switch; without approval the page and its write routes answer 403 (fail-closed), and an administrator can still manage that user's models from the console.
 - A per-user `dsh web` instance for each regular user, provisioned on their first sign-in.
 
 -----
@@ -110,6 +111,7 @@ None: admission changes no message. A new instance holds its own cache, and a hu
 - Provisioning installs the tenant profile with the `pnpm` found on PATH; on Windows that shim is run through `cmd.exe`, and a source-plane instance launches through tsx's file URL.
 - Provisioning starts a tenant's `pnpm install` on first sign-in; that first sign-in waits for it.
 - A user's personal instance inherits only the shared browser-session secret, no provider credentials; each user configures their own model access.
+- The per-user model switch gates this plugin's model pages and their write routes, and the native Settings → Models section is disabled in regular-user instances. It is a policy switch, not a hard sandbox: an instance owner can still reach their own instance's settings/credentials API.
 - A personal instance binds the hub's own listen address and the handoff redirect names it, so the two always agree. Point the hub at loopback (`webserver.host: 127.0.0.1`) to keep user sessions on this machine, or at one concrete LAN address to serve them to the network; an instance cannot be reached at an address the hub does not bind.
 - The fallback keeps a broken gate from locking a deployment out, so a store that stays unreachable leaves the app open to the allowlisted network until it is fixed.
 - The fallback removes this gate, not the GUI's own browser-session check: a deployment reached over the network keeps answering 401 to a browser that never held a launch-token cookie, so reopen the URL `dsh web` prints.

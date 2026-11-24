@@ -63,8 +63,9 @@ pnpm dsh web --no-open
 <a id="what-you-get"></a>
 ### 得到什么
 
-- hub 上的 `/dsh-login/login`、`/dsh-login/register`、`/dsh-login/logout`、`/dsh-login/account`、`/dsh-login/users`、`/dsh-login/enter`、`/dsh-login/state` 与 `/dsh-login/health`。普通用户的页面请求经 `/dsh-login/enter` 继续：它会确保实例就绪并重新铸造 handoff，而不是直接跳到裸实例端口。
-- 右侧边栏的管理员用户管理台：审批待注册账号、拒绝或删除账号。删除账号会同时撤销其门禁会话并清除其个人实例。
+- hub 上的 `/dsh-login/login`、`/dsh-login/register`、`/dsh-login/logout`、`/dsh-login/account`、`/dsh-login/users`、`/dsh-login/users/models`、`/dsh-login/enter`、`/dsh-login/state` 与 `/dsh-login/health`，以及每个普通用户实例上的 `/dsh-login/models` 与 `/dsh-login/account`。普通用户的页面请求经 `/dsh-login/enter` 继续：它会确保实例就绪并重新铸造 handoff，而不是直接跳到裸实例端口。
+- 右侧边栏的管理员用户管理台：审批待注册账号、拒绝或删除账号、逐人允许/禁止自行设置模型，并可直接代管某用户的模型。删除账号会同时撤销其门禁会话并清除其个人实例。
+- 每个普通用户实例上有受控的「我的模型」页。实例里原生的「设置 → 模型」被禁用，模型改动只能走管理员逐人开关控制的页面；未获批准时该页面与所有写接口返回 403（fail-closed），管理员仍可从用户管理台代管该用户的模型。
 - 每个普通用户首次登录时自动供给的专属 `dsh web` 实例。
 
 -----
@@ -112,6 +113,7 @@ pnpm dsh web --no-open
 - 供给会用 PATH 上的 `pnpm` 安装租户 profile；Windows 上该 shim 经 `cmd.exe` 执行，源码平面的实例则通过 tsx 的 `file://` URL 启动。
 - 首次登录会触发租户的 `pnpm install`，该次登录需要等待安装完成。
 - 个人实例只继承共享的浏览器会话密钥，不继承任何提供方凭据；每个用户自行配置模型访问。
+- 逐人模型开关约束的是本插件的模型页面及其写接口，同时普通用户实例里原生的「设置 → 模型」被禁用。它是策略开关而不是硬沙箱：实例所有者仍可访问自己实例的 settings/credentials API。
 - 个人实例绑定 hub 自身的监听地址，交接跳转也指向该地址，因此两者始终一致。把 hub 指向回环（`webserver.host: 127.0.0.1`）可让用户会话只留在本机；指向某个具体的局域网地址则提供给网络。实例无法在 hub 未绑定的地址上访问。
 - 退回机制避免部署被坏掉的门禁锁死，代价是账号库持续不可达时，白名单网络内的应用会一直敞开，直到修复为止。
 - 退回机制只撤掉本门禁，不撤掉 GUI 自身的浏览器会话校验：通过网络访问的部署，对从未持有启动令牌 cookie 的浏览器仍会返回 401，需重新打开 `dsh web` 打印的 URL。

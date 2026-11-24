@@ -18,6 +18,7 @@ import * as Login from '../src/index.ts'
 import { enterRedirect, handoffTarget, instanceAuthority } from '../src/index.ts'
 import { hashPassword } from '../src/auth.ts'
 import { innerCookieName, mintHandoffToken } from '../src/inner.ts'
+import { writeModelPolicy } from '../src/model-policy.ts'
 import { SqliteStore } from '../src/store.ts'
 
 const roots: string[] = []
@@ -408,6 +409,46 @@ describe('user management console', () => {
     }
   })
 
+  it('toggles self-service models and mirrors the policy', { timeout: 60_000 }, async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-login-home-'))
+    roots.push(home)
+    process.env['DSH_HOME'] = home
+    const instances = join(home, 'instances')
+    writeFileSync(join(home, 'dsh-login.json'), JSON.stringify({
+      instances: { root: instances, portBase: 4315 },
+    }))
+    const secret = Buffer.alloc(32, 11).toString('base64url')
+    const ctx = await boot(home, secret)
+    try {
+      const port = ctx.webServer.port ?? 0
+      const admin = await post(port, '/dsh-login/register', {
+        username: 'boss', password: 'password1', password2: 'password1',
+      })
+      const adminCookie = gateCookieOf(admin)
+      await post(port, '/dsh-login/register', {
+        username: 'worker', password: 'password1', password2: 'password1',
+      })
+      const allowed = await submitConsole(port, adminCookie, { action: 'allow-models', username: 'worker' })
+      expect(allowed.status).toBe(303)
+      const store = new SqliteStore(join(home, 'dsh-login-accounts.sqlite'), 'dsh_login')
+      try {
+        expect((await store.findByUsername('worker'))?.model_self_service).toBe(1)
+      } finally {
+        store.close()
+      }
+      expect(JSON.parse(readFileSync(join(instances, 'worker', 'dsh-login-model-policy.json'), 'utf8')))
+        .toMatchObject({ allowSelfService: true })
+      expect(await (await readConsole(port, adminCookie)).text()).toContain('已允许')
+
+      const denied = await submitConsole(port, adminCookie, { action: 'deny-models', username: 'worker' })
+      expect(denied.status).toBe(303)
+      expect(JSON.parse(readFileSync(join(instances, 'worker', 'dsh-login-model-policy.json'), 'utf8')))
+        .toMatchObject({ allowSelfService: false })
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('requires an administrator, refuses self-removal, and deletes an account', { timeout: 60_000 }, async () => {
     const home = mkdtempSync(join(tmpdir(), 'dsh-login-home-'))
     roots.push(home)
@@ -496,6 +537,49 @@ describe('instance gate', () => {
         redirect: 'manual', headers: { cookie: cookie.split(';')[0] ?? '' },
       })
       expect(page.status).not.toBe(303)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+  it('closes the models page until the administrator allows it', { timeout: 60_000 }, async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-login-home-'))
+    roots.push(home)
+    process.env['DSH_HOME'] = home
+    const secret = Buffer.alloc(32, 12).toString('base64url')
+    writeFileSync(join(home, 'dsh-login.json'), JSON.stringify({
+      instance: true, port: 0, hubBase: 'http://127.0.0.1:3080/', handoffTtlSec: 600,
+    }))
+    const ctx = await boot(home, secret)
+    try {
+      const port = ctx.webServer.port ?? 0
+      const authority = `127.0.0.1:${String(port)}`
+      const handoff = mintHandoffToken(Buffer.from(secret, 'base64url'), authority, 600)
+      const response = await waitFor(port, `/?handoff=${encodeURIComponent(handoff.value)}`)
+      expect(response.status).toBe(303)
+      const cookie = response.headers.getSetCookie().join(';').split(';')[0] ?? ''
+      const request = (path: string): Promise<Response> =>
+        fetch(`http://127.0.0.1:${String(port)}${path}`, { headers: { cookie }, redirect: 'manual' })
+
+      const closed = await request('/dsh-login/models')
+      expect(closed.status).toBe(403)
+      expect(await closed.text()).toContain('管理员尚未允许')
+
+      // The hub mirrors the administrator's decision into the instance home.
+      await writeModelPolicy(home, true)
+      const opened = await request('/dsh-login/models')
+      expect(opened.status).toBe(200)
+      const openedHtml = await opened.text()
+      expect(openedHtml).toContain('我的模型')
+      expect(openedHtml).toContain('添加模型提供方')
+      // No /api is mounted in this test composition, so the read degrades to a
+      // banner while the form stays usable.
+      expect(openedHtml).toContain('读取当前模型配置失败')
+
+      const account = await request('/dsh-login/account')
+      expect(account.status).toBe(200)
+      const accountHtml = await account.text()
+      expect(accountHtml).toContain('账户中心')
+      expect(accountHtml).toContain('已允许')
     } finally {
       await ctx.fiber.dispose()
     }
