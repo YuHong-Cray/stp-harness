@@ -61,7 +61,7 @@ import {
   verifyPassword,
 } from './auth.ts'
 import { type Cidr, ipv4InCidrs, isLoopbackPeer, normalizePeerIp, parseCidrList } from './cidr.ts'
-import type { AccountStore } from './store.ts'
+import type { AccountRow, AccountStore } from './store.ts'
 import {
   type ConfigLoad,
   type HubConfig,
@@ -82,7 +82,7 @@ import {
   requestAuthority,
   verifyInnerCookie,
 } from './inner.ts'
-import { loginPage } from './page.js'
+import { loginPage, usersPage } from './page.js'
 import { resolveAdminState, selectStore } from './bootstrap.ts'
 
 /**
@@ -112,6 +112,7 @@ const LOGOUT_PATH = '/dsh-login/logout'
 const STATE_PATH = '/dsh-login/state'
 const HEALTH_PATH = '/dsh-login/health'
 const ACCOUNT_PATH = '/dsh-login/account'
+const USERS_PATH = '/dsh-login/users'
 const BODY_LIMIT = 64 * 1024
 const INNER_MAX_AGE_DAYS = 30
 const INNER_MAX_AGE_MS = INNER_MAX_AGE_DAYS * 24 * 60 * 60 * 1000
@@ -134,6 +135,9 @@ const ERRORS = {
   adminPersistFailed: '账号已创建，但无法保存管理员配置；请检查 DSH_HOME 的写入权限后重试',
   firstRun: '首次启动：本机账号库已自动创建。请先注册管理员账号，该账号注册后立即生效。',
   fallback: '登录服务暂不可用，已暂时跳过登录直接进入应用；修复管理员账号后刷新页面即可恢复登录。',
+  administratorOnly: '仅管理员可访问用户管理',
+  selfAction: '不能对当前登录的管理员账号执行该操作',
+  unknownAction: '未知操作',
   logoutRedirect: LOGIN_PATH,
 }
 
@@ -948,6 +952,108 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
     }
   }
 
+  /**
+   * The administrator's account console, embedded same-origin by the app's
+   * right-sidebar tab. GET lists every account; POST applies one approval or
+   * removal action and redirects back, so a refresh never repeats it.
+   */
+  const handleUsers = async (req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> => {
+    const viewer = sessionUser(req)
+    if (viewer === undefined) {
+      res.writeHead(302, {
+        location: `${LOGIN_PATH}?next=${encodeURIComponent(USERS_PATH)}`,
+        'cache-control': 'no-store',
+      })
+      res.end()
+      return
+    }
+    if (!isAdmin(viewer)) {
+      deny(res, 'administrator only', 403)
+      return
+    }
+    const back = (query: string): void => {
+      res.writeHead(303, { location: `${USERS_PATH}?${query}`, 'cache-control': 'no-store' })
+      res.end()
+    }
+    if (req.method === 'POST') {
+      if (!originMatchesHost(req.headers.origin, req.headers.host)) {
+        json(res, 403, { error: ERRORS.badOrigin })
+        return
+      }
+      let body: Record<string, unknown> | undefined
+      try {
+        body = await decodeBody(req)
+      } catch {
+        body = undefined
+      }
+      if (body === undefined) {
+        json(res, 400, { error: ERRORS.badBody })
+        return
+      }
+      const action = typeof body['action'] === 'string' ? body['action'] : ''
+      const username = cleanUsername(body['username'])
+      if (username === undefined) {
+        json(res, 400, { error: ERRORS.invalidUsername })
+        return
+      }
+      if (username === viewer && (action === 'reject' || action === 'delete')) {
+        json(res, 400, { error: ERRORS.selfAction })
+        return
+      }
+      try {
+        if (action === 'approve' || action === 'reject') {
+          const status = action === 'approve' ? 'approved' : 'rejected'
+          const result = await store.setStatus(username, status)
+          // A rejected account must not keep passing the gate on an old cookie.
+          if (action === 'reject') sessions.dropUser(username)
+          back(`notice=${encodeURIComponent(result.changed > 0
+            ? `已${action === 'approve' ? '批准' : '拒绝'}账号 ${username}`
+            : `账号 ${username} 不存在或状态未变化`)}`)
+          return
+        }
+        if (action === 'delete') {
+          const removed = await store.remove(username)
+          sessions.dropUser(username)
+          knownPorts.delete(username)
+          // The account row is gone; its instance home and process are the
+          // per-user resources this gate owns.
+          await manager().remove(username).catch((error: unknown) => {
+            ctx.logger.warn(`dsh-login: removing ${JSON.stringify(username)}'s instance failed: `
+              + (error instanceof Error ? error.message : String(error)))
+          })
+          back(`notice=${encodeURIComponent(removed > 0
+            ? `已删除账号 ${username}`
+            : `账号 ${username} 不存在`)}`)
+          return
+        }
+        json(res, 400, { error: ERRORS.unknownAction })
+      } catch (error) {
+        ctx.logger.error(`dsh-login: the user-management action failed: ${error instanceof Error ? error.message : String(error)}`)
+        back(`error=${encodeURIComponent(ERRORS.dbDown)}`)
+      }
+      return
+    }
+    if (req.method !== 'GET') {
+      json(res, 405, { error: 'method not allowed' })
+      return
+    }
+    let accounts: AccountRow[]
+    try {
+      await store.ensureTable()
+      accounts = await store.listUsers()
+    } catch (error) {
+      ctx.logger.error(`dsh-login: reading accounts for the console failed: ${error instanceof Error ? error.message : String(error)}`)
+      json(res, 503, { error: ERRORS.dbDown })
+      return
+    }
+    html(res, 200, usersPage({
+      accounts,
+      viewer,
+      notice: url.searchParams.get('notice') ?? '',
+      error: url.searchParams.get('error') ?? '',
+    }))
+  }
+
   /** The gate's own routes under `/dsh-login`. */
   const handleAuthRoute = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const url = new URL(req.url ?? '/', 'http://x')
@@ -958,6 +1064,10 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
     }
     if (path === REGISTER_PATH && req.method === 'POST') {
       await handleRegister(req, res)
+      return
+    }
+    if (path === USERS_PATH) {
+      await handleUsers(req, res, url)
       return
     }
     if (path === LOGIN_PATH && req.method === 'GET') {

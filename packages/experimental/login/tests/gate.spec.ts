@@ -106,6 +106,34 @@ function deployment(home: string): { adminUsers?: string[] } {
   return JSON.parse(readFileSync(join(home, 'dsh-login.json'), 'utf8')) as { adminUsers?: string[] }
 }
 
+/** The gate session cookie from a response that just signed somebody in. */
+function gateCookieOf(response: Response): string {
+  const set = response.headers.getSetCookie().find(value => value.startsWith('dsh_db_sess='))
+  return set?.split(';')[0] ?? ''
+}
+
+/** Read the administrator console as one signed-in account. */
+async function readConsole(port: number, cookie: string): Promise<Response> {
+  return fetch(`http://127.0.0.1:${String(port)}/dsh-login/users`, {
+    headers: { cookie },
+    redirect: 'manual',
+  })
+}
+
+/** Submit one console action as one signed-in account. */
+async function submitConsole(port: number, cookie: string, fields: Record<string, string>): Promise<Response> {
+  return fetch(`http://127.0.0.1:${String(port)}/dsh-login/users`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/x-www-form-urlencoded',
+      origin: `http://127.0.0.1:${String(port)}`,
+      cookie,
+    },
+    body: new URLSearchParams(fields).toString(),
+    redirect: 'manual',
+  })
+}
+
 describe('login gate deployment', () => {
   it('deploys a local account store on first run and asks for the administrator', { timeout: 60_000 }, async () => {
     const home = mkdtempSync(join(tmpdir(), 'dsh-login-home-'))
@@ -288,6 +316,95 @@ describe('administrator bootstrap', () => {
       // that this host can never isolate a user; a sign-in must not wait for it.
       expect(Date.now() - started).toBeLessThan(15_000)
       expect(existsSync(join(instances, 'worker', 'instance.json'))).toBe(false)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+})
+
+describe('user management console', () => {
+  it('lists accounts and approves a pending registration', { timeout: 60_000 }, async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-login-home-'))
+    roots.push(home)
+    process.env['DSH_HOME'] = home
+    writeFileSync(join(home, 'dsh-login.json'), JSON.stringify({
+      instances: { root: join(home, 'instances'), portBase: 4313 },
+    }))
+    const secret = Buffer.alloc(32, 8).toString('base64url')
+    const ctx = await boot(home, secret)
+    try {
+      const port = ctx.webServer.port ?? 0
+      const admin = await post(port, '/dsh-login/register', {
+        username: 'boss', password: 'password1', password2: 'password1',
+      })
+      expect(admin.status).toBe(200)
+      const adminCookie = gateCookieOf(admin)
+      expect(adminCookie).not.toBe('')
+      const worker = await post(port, '/dsh-login/register', {
+        username: 'worker', password: 'password1', password2: 'password1',
+      })
+      expect(await worker.json()).toMatchObject({ ok: true, pending: true })
+
+      const listed = await readConsole(port, adminCookie)
+      expect(listed.status).toBe(200)
+      const before = await listed.text()
+      expect(before).toContain('用户管理')
+      expect(before).toContain('boss')
+      expect(before).toContain('worker')
+      expect(before).toContain('待审批')
+
+      const approved = await submitConsole(port, adminCookie, { action: 'approve', username: 'worker' })
+      expect(approved.status).toBe(303)
+      expect(approved.headers.get('location')).toContain('/dsh-login/users?notice=')
+      const store = new SqliteStore(join(home, 'dsh-login-accounts.sqlite'), 'dsh_login')
+      try {
+        expect((await store.findByUsername('worker'))?.status).toBe('approved')
+      } finally {
+        store.close()
+      }
+      expect(await (await readConsole(port, adminCookie)).text()).toContain('已批准')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('requires an administrator, refuses self-removal, and deletes an account', { timeout: 60_000 }, async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-login-home-'))
+    roots.push(home)
+    process.env['DSH_HOME'] = home
+    writeFileSync(join(home, 'dsh-login.json'), JSON.stringify({
+      instances: { root: join(home, 'instances'), portBase: 4314 },
+    }))
+    const secret = Buffer.alloc(32, 9).toString('base64url')
+    const ctx = await boot(home, secret)
+    try {
+      const port = ctx.webServer.port ?? 0
+      const admin = await post(port, '/dsh-login/register', {
+        username: 'boss', password: 'password1', password2: 'password1',
+      })
+      const adminCookie = gateCookieOf(admin)
+
+      const anonymous = await readConsole(port, '')
+      expect(anonymous.status).toBe(302)
+      expect(anonymous.headers.get('location')).toContain('/dsh-login/login')
+
+      const selfDelete = await submitConsole(port, adminCookie, { action: 'delete', username: 'boss' })
+      expect(selfDelete.status).toBe(400)
+      expect(await selfDelete.json()).toMatchObject({ error: '不能对当前登录的管理员账号执行该操作' })
+
+      await post(port, '/dsh-login/register', {
+        username: 'worker', password: 'password1', password2: 'password1',
+      })
+      const deleted = await submitConsole(port, adminCookie, { action: 'delete', username: 'worker' })
+      expect(deleted.status).toBe(303)
+      const store = new SqliteStore(join(home, 'dsh-login-accounts.sqlite'), 'dsh_login')
+      try {
+        expect(await store.findByUsername('worker')).toBeUndefined()
+        expect(await store.findByUsername('boss')).toBeDefined()
+      } finally {
+        store.close()
+      }
+      expect(await (await readConsole(port, adminCookie)).text()).not.toContain('worker')
     } finally {
       await ctx.fiber.dispose()
     }

@@ -231,6 +231,21 @@ describe('session and admission helpers', () => {
     expect(new SessionStore(3600, path).get(token)).toBeUndefined()
   })
 
+  it('revokes every session of one account', () => {
+    const dir = home()
+    const path = join(dir, 'sessions.json')
+    const store = new SessionStore(3600, path)
+    const first = store.issue('alpha')
+    const second = store.issue('alpha')
+    const other = store.issue('beta')
+    store.dropUser('alpha')
+    expect(store.get(first)).toBeUndefined()
+    expect(store.get(second)).toBeUndefined()
+    expect(store.get(other)?.user).toBe('beta')
+    // The persisted file carries the same revocation.
+    expect(new SessionStore(3600, path).get(other)?.user).toBe('beta')
+  })
+
   it('limits repeated failures per peer', () => {
     const limiter = new LoginLimiter(60_000, 2)
     expect(limiter.allow('a')).toBe(true)

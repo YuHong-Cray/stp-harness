@@ -37,12 +37,12 @@ window.__ModuleLoader__.load({
 
 		const zh = {
 			'users.title': '用户管理',
-			'users.description': '审批注册账号、删除用户、分配模型',
+			'users.description': '审批注册账号、拒绝或删除用户',
 			'users.frameTitle': '用户管理',
 		};
 		const en = {
 			'users.title': 'User management',
-			'users.description': 'Approve registrations, remove users, grant models',
+			'users.description': 'Approve registrations, reject or remove users',
 			'users.frameTitle': 'User management',
 		};
 

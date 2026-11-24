@@ -63,8 +63,8 @@ pnpm dsh web --no-open
 <a id="what-you-get"></a>
 ### 得到什么
 
-- hub 上的 `/dsh-login/login`、`/dsh-login/register`、`/dsh-login/logout`、`/dsh-login/account`、`/dsh-login/state` 与 `/dsh-login/health`。
-- 右侧边栏的「用户管理」页（仅管理员）。
+- hub 上的 `/dsh-login/login`、`/dsh-login/register`、`/dsh-login/logout`、`/dsh-login/account`、`/dsh-login/users`、`/dsh-login/state` 与 `/dsh-login/health`。
+- 右侧边栏的管理员用户管理台：审批待注册账号、拒绝或删除账号。删除账号会同时撤销其门禁会话并清除其个人实例。
 - 每个普通用户首次登录时自动供给的专属 `dsh web` 实例。
 
 -----

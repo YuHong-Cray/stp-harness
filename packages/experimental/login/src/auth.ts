@@ -290,6 +290,21 @@ export class SessionStore {
     this.sessions.delete(hashToken(token))
     this.save()
   }
+
+  /**
+   * Revoke every session issued to one account, so a rejected or deleted
+   * account stops passing the gate on its next request.
+   * @param user - the account name.
+   */
+  dropUser(user: string): void {
+    let changed = false
+    for (const [id, row] of this.sessions) {
+      if (row.user !== user) continue
+      this.sessions.delete(id)
+      changed = true
+    }
+    if (changed) this.save()
+  }
 }
 
 /** Header names that betray a forwarding proxy; the gate refuses them. */

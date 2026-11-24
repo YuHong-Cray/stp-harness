@@ -1,12 +1,15 @@
 /**
- * dsh-login — the login/register page.
+ * dsh-login — the login/register page and the administrator's account console.
  *
- * A single self-contained HTML document (no external assets, no framework):
- * it is served by the gate before the user holds any session, so it must not
- * depend on the app bundle. The page talks to the gate's own endpoints
- * (POST /dsh-login/login, /dsh-login/register, GET /dsh-login/state) with
- * fetch + JSON; a no-JS fallback keeps the plain forms working.
+ * Single self-contained HTML documents (no external assets, no framework):
+ * they are served by the gate before the user holds any session, so they must
+ * not depend on the app bundle. The login page talks to the gate's own
+ * endpoints (POST /dsh-login/login, /dsh-login/register, GET /dsh-login/state)
+ * with fetch + JSON; a no-JS fallback keeps the plain forms working. The
+ * account console is a plain form page, embedded same-origin by the app's
+ * right-sidebar tab.
  */
+import type { AccountRow } from './store.ts'
 
 const LOGO_SVG = `<svg width="40" height="40" viewBox="0 0 48 48" fill="none" aria-hidden="true">
   <defs>
@@ -440,4 +443,151 @@ function passwordRow(id: string, label: string, minlength: number): string {
       </button>
     </div>
   </div>`
+}
+
+/** The administrator's account console state. */
+export interface UsersPageOptions {
+  /** Every account in the store, in the store's own order. */
+  readonly accounts: readonly AccountRow[]
+  /** The signed-in administrator, whose own row offers no actions. */
+  readonly viewer: string
+  /** Result of the action that redirected here. */
+  readonly notice?: string
+  /** Failure the action reported. */
+  readonly error?: string
+}
+
+/**
+ * @param value - an ISO timestamp from the account store, or null.
+ * @returns the server's local date and time, or an em dash.
+ */
+function formatWhen(value: string | null): string {
+  if (value === null || value === '') return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return escapeHtml(value)
+  return escapeHtml(date.toLocaleString('zh-CN', { hour12: false }))
+}
+
+/**
+ * @param status - one account status.
+ * @returns its label and the CSS modifier that colours it.
+ */
+function statusLabel(status: string): { label: string; tone: 'approved' | 'pending' | 'rejected' } {
+  if (status === 'pending') return { label: '待审批', tone: 'pending' }
+  if (status === 'rejected') return { label: '已拒绝', tone: 'rejected' }
+  return { label: '已批准', tone: 'approved' }
+}
+
+/**
+ * Render one action form: the console's POST endpoints answer with a redirect
+ * back to the same page, so every action is a plain HTML form.
+ * @param username - the account the action targets.
+ * @param action - the operation the gate performs.
+ * @param label - the button text.
+ * @param tone - the button's CSS modifier.
+ * @returns the form markup.
+ */
+function actionForm(username: string, action: 'approve' | 'reject' | 'delete', label: string, tone: 'ok' | 'no' | 'del'): string {
+  const confirm = action === 'delete'
+    ? ' onsubmit="return confirm(\'确定删除该账号？其登录会话和独立环境也会被清除。\')"'
+    : ''
+  return `<form method="post" action="/dsh-login/users"${confirm}>`
+    + `<input type="hidden" name="action" value="${action}" />`
+    + `<input type="hidden" name="username" value="${escapeHtml(username)}" />`
+    + `<button type="submit" class="${tone}">${label}</button></form>`
+}
+
+/**
+ * @param account - one listed account.
+ * @param viewer - the signed-in administrator.
+ * @returns the action forms valid for that account.
+ */
+function rowActions(account: AccountRow, viewer: string): string {
+  if (account.username === viewer) return '<span class="self">当前账号</span>'
+  const forms: string[] = []
+  if (account.status !== 'approved') forms.push(actionForm(account.username, 'approve', '批准', 'ok'))
+  if (account.status !== 'rejected') forms.push(actionForm(account.username, 'reject', '拒绝', 'no'))
+  forms.push(actionForm(account.username, 'delete', '删除', 'del'))
+  return forms.join('')
+}
+
+/**
+ * Render the administrator's account console: every account, its approval
+ * state, and the actions that change it.
+ * @param options - the accounts, the viewer, and the previous action's result.
+ * @returns the page HTML.
+ */
+export function usersPage(options: UsersPageOptions): string {
+  const { accounts, viewer, notice = '', error = '' } = options
+  const pending = accounts.filter(account => account.status === 'pending').length
+  const rows = accounts.length === 0
+    ? '<tr><td colspan="5" class="muted">还没有账号。</td></tr>'
+    : accounts.map((account) => {
+      const tone = statusLabel(account.status)
+      return '<tr>'
+        + `<td class="u">${escapeHtml(account.username)}</td>`
+        + `<td><span class="tag ${tone.tone}">${tone.label}</span></td>`
+        + `<td>${formatWhen(account.created_at)}</td>`
+        + `<td>${formatWhen(account.last_login_at)}</td>`
+        + `<td><div class="ops">${rowActions(account, viewer)}</div></td>`
+        + '</tr>'
+    }).join('')
+  const banners = [
+    notice === '' ? '' : `<div class="banner ok" role="status">${escapeHtml(notice)}</div>`,
+    error === '' ? '' : `<div class="banner err" role="alert">${escapeHtml(error)}</div>`,
+  ].join('')
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex" />
+<title>用户管理 · STP Harness</title>
+<style>
+  :root{color-scheme:dark}
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{background:#0b0e14;color:#e8ebf2;padding:16px;
+    font:14px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+  h1{margin:0 0 4px;font-size:16px;font-weight:650}
+  .who{margin:0 0 12px;color:#8b94a7;font-size:12.5px}
+  .who b{color:#e8ebf2;font-weight:600}
+  .who a{color:#aab8ff;text-decoration:none}
+  .who a:hover{text-decoration:underline}
+  .dot{margin:0 6px;opacity:.6}
+  .sum{margin:0 0 12px;color:#8b94a7;font-size:12.5px}
+  .banner{border-radius:9px;padding:8px 11px;font-size:12.5px;margin:0 0 12px}
+  .banner.ok{background:rgba(62,207,142,.10);border:1px solid rgba(62,207,142,.35);color:#3ecf8e}
+  .banner.err{background:#2a1518;border:1px solid #5c2b30;color:#ff9d94}
+  .table-wrap{overflow-x:auto;border:1px solid #232936;border-radius:12px}
+  table{border-collapse:collapse;width:100%;min-width:600px}
+  th,td{padding:9px 12px;text-align:left;border-bottom:1px solid #1b2230;vertical-align:middle;white-space:nowrap}
+  th{background:#0d1017;color:#8b94a7;font-size:11.5px;font-weight:600;letter-spacing:.4px}
+  tr:last-child td{border-bottom:0}
+  td.u{font-weight:600}
+  .tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11.5px;border:1px solid}
+  .tag.approved{color:#3ecf8e;border-color:rgba(62,207,142,.4);background:rgba(62,207,142,.08)}
+  .tag.pending{color:#ffd97a;border-color:rgba(255,217,122,.4);background:rgba(255,217,122,.08)}
+  .tag.rejected{color:#ff9d94;border-color:rgba(255,157,148,.4);background:rgba(255,157,148,.08)}
+  .ops{display:flex;gap:6px;flex-wrap:wrap}
+  .ops form{display:inline;margin:0}
+  button{font:inherit;font-size:12px;padding:3px 9px;border-radius:7px;border:1px solid #303949;
+    background:#1a2030;color:#c3cdf8;cursor:pointer}
+  button:hover{background:#222a3d}
+  button.ok{color:#3ecf8e;border-color:rgba(62,207,142,.45)}
+  button.no{color:#ffd97a;border-color:rgba(255,217,122,.45)}
+  button.del{color:#ff9d94;border-color:rgba(255,157,148,.45)}
+  .self{color:#5b6478;font-size:12px}
+  .muted{color:#5b6478}
+  @media (max-width:520px){body{padding:12px}th,td{padding:8px 9px}}
+</style></head>
+<body><main>
+  <h1>用户管理</h1>
+  <p class="who">当前登录：<b>${escapeHtml(viewer)}</b>（管理员）<span class="dot">·</span><a href="/dsh-login/account">账户</a><span class="dot">·</span><a href="/dsh-login/logout">退出登录</a></p>
+  ${banners}
+  <p class="sum">共 ${String(accounts.length)} 个账号，其中 ${String(pending)} 个待审批。</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>用户名</th><th>状态</th><th>注册时间</th><th>最近登录</th><th>操作</th></tr></thead>
+    <tbody>${rows}</tbody>
+  </table></div>
+</main></body></html>
+`
 }
