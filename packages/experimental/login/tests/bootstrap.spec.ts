@@ -10,7 +10,7 @@ import { isIpv4, ipv4InCidrs, parseCidr, parseCidrList } from '../src/cidr.ts'
 import { isUsername, loadLoginConfig, normalizeLoginConfig, recordAdministrator } from '../src/config.ts'
 import { resolveAdminState } from '../src/bootstrap.ts'
 import { SqliteStore } from '../src/store.ts'
-import { InstanceManager, instanceLaunchVector, instanceProbeHosts, portReachable } from '../src/instances.ts'
+import { InstanceManager, instanceLaunchVector, instanceProbeHosts, portReachable, pnpmInvocation } from '../src/instances.ts'
 import { DEFAULT_INSTANCES } from '../src/config.ts'
 
 const roots: string[] = []
@@ -43,6 +43,22 @@ describe('first-run deployment', () => {
     const mysql = normalizeLoginConfig({ db: { host: '10.0.0.2', user: 'u', password: 'p', database: 'd', table: 't' } }, dir)
     expect(mysql.mode === 'hub' && mysql.db).toMatchObject({ driver: 'mysql', host: '10.0.0.2' })
     expect(() => normalizeLoginConfig({ db: { host: '10.0.0.2' } }, dir)).toThrow(/db.user and db.database are required/)
+  })
+
+  it('loads a config written with a UTF-8 BOM', () => {
+    const dir = home()
+    const body = JSON.stringify({
+      adminUsers: ['boss'],
+      instances: { root: join(dir, 'users'), portBase: 4400 },
+    })
+    // Notepad and Windows PowerShell `-Encoding utf8` write this mark; JSON.parse
+    // rejects it, so the gate would silently not mount after a hand edit.
+    writeFileSync(join(dir, 'dsh-login.json'), `\uFEFF${body}`)
+    const loaded = loadLoginConfig(dir)
+    expect(loaded.kind).toBe('loaded')
+    expect(loaded.config.mode).toBe('hub')
+    expect(loaded.config.mode === 'hub' && loaded.config.adminUsers).toEqual(['boss'])
+    expect(recordAdministrator(dir, 'boss2')).toEqual(['boss', 'boss2'])
   })
 
   it('records an administrator without expanding the deployment file', () => {
@@ -90,7 +106,9 @@ describe('instance launch', () => {
       process.argv[1] = 'apps/cli/src/bin.ts'
       const vector = instanceLaunchVector()
       expect(vector.entry).toBe('/stp-harness/apps/cli/src/bin.ts')
-      expect(vector.execArgv).toEqual(['--import', '/stp-harness/node_modules/tsx/dist/esm/index.mjs'])
+      // `--import` needs an ESM specifier; a bare Windows drive path would be
+      // read as the `d:` URL scheme.
+      expect(vector.execArgv).toEqual(['--import', 'file:///stp-harness/node_modules/tsx/dist/esm/index.mjs'])
       expect(vector.env['TSX_TSCONFIG_PATH']).toBe('/stp-harness/tsconfig.json')
     } finally {
       process.chdir(savedCwd)
@@ -138,6 +156,22 @@ describe('instance host support', () => {
       if (descriptor !== undefined) Object.defineProperty(process, 'platform', descriptor)
     }
     expect(existsSync(join(root, 'someone'))).toBe(false)
+  })
+
+  it('runs pnpm through the Windows command interpreter', () => {
+    const original = process.platform
+    const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    try {
+      expect(pnpmInvocation(['install', '--reporter=silent'])).toEqual({
+        file: process.env['ComSpec'] ?? 'cmd.exe',
+        argv: ['/d', '/s', '/c', 'pnpm install --reporter=silent'],
+      })
+    } finally {
+      if (descriptor !== undefined) Object.defineProperty(process, 'platform', descriptor)
+    }
+    // On a POSIX host the same install runs pnpm directly.
+    if (original !== 'win32') expect(pnpmInvocation(['install'])).toEqual({ file: 'pnpm', argv: ['install'] })
   })
 })
 

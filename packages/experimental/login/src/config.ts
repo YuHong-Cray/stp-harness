@@ -182,6 +182,21 @@ export type ConfigLoad =
   | { readonly kind: 'created'; readonly config: HubConfig; readonly path: string }
 
 /**
+ * Strip a UTF-8 byte-order mark from file text.
+ *
+ * `JSON.parse` rejects a leading BOM, and the common Windows editors (Notepad,
+ * `Set-Content -Encoding utf8` on Windows PowerShell) write one. The mark is
+ * an encoding artifact, not deployment content, so it is removed before
+ * parsing; otherwise a hand-edited config silently stops the gate from
+ * mounting and the app is served without a login page.
+ * @param text - the file text.
+ * @returns the text without a leading BOM.
+ */
+function withoutBom(text: string): string {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+}
+
+/**
  * Read the deployment config, writing a fresh default file when absent.
  * @param dshHome - the Harness home directory.
  * @returns the normalized config and whether this call created the file.
@@ -194,7 +209,7 @@ export function loadLoginConfig(dshHome: string): ConfigLoad {
     writeFileSync(path, `${JSON.stringify(defaultConfig(), null, 2)}\n`, { mode: 0o600 })
     return { kind: 'created', config: normalizeLoginConfig(defaultConfig(), dshHome) as HubConfig, path }
   }
-  const raw = readFileSync(path, 'utf8')
+  const raw = withoutBom(readFileSync(path, 'utf8'))
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
@@ -240,7 +255,7 @@ export function recordAdministrator(dshHome: string, username: string): string[]
   const path = configPath(dshHome)
   let parsed: unknown
   try {
-    parsed = JSON.parse(readFileSync(path, 'utf8'))
+    parsed = JSON.parse(withoutBom(readFileSync(path, 'utf8')))
   } catch (error) {
     throw new Error(`dsh-login: cannot record an administrator in ${path}: ${error instanceof Error ? error.message : String(error)}`)
   }

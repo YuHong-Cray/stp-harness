@@ -36,6 +36,7 @@ import { chmod, chown, copyFile, cp, lstat, open, readFile, readdir, realpath, r
 import { createConnection } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import type { InstanceSettings } from './config.ts'
 import { isUsername, saveLoginConfig } from './config.ts'
 
@@ -148,6 +149,23 @@ export interface InstanceManagerOptions {
   readonly logger: InstanceLogger
   /** The hub's browser-session secret, written into each new instance. */
   readonly signingSecret: () => Buffer | undefined
+}
+
+/**
+ * The process to start for one profile install.
+ *
+ * On Windows the `pnpm` on PATH is a `.cmd` shim, which `spawn` cannot execute
+ * directly; a developer host would otherwise fail with `spawn pnpm ENOENT`
+ * after the first sign-in. `cmd /c pnpm ...` runs the same shim.
+ * @param args - the fixed pnpm arguments this plugin passes (no user input).
+ * @returns the executable and its arguments.
+ */
+export function pnpmInvocation(args: readonly string[]): { file: string; argv: string[] } {
+  if (process.platform !== 'win32') return { file: 'pnpm', argv: [...args] }
+  return {
+    file: process.env['ComSpec'] ?? 'cmd.exe',
+    argv: ['/d', '/s', '/c', ['pnpm', ...args].join(' ')],
+  }
 }
 
 /**
@@ -447,7 +465,9 @@ export function instanceLaunchVector(): { entry: string; execArgv: string[]; env
     const root = resolveHubRoot(hubEntry)
     return {
       entry: hubEntry,
-      execArgv: ['--import', join(root, 'node_modules', 'tsx', 'dist', 'esm', 'index.mjs')],
+      // `--import` takes an ESM specifier: a bare `D:\...` path is read as a
+      // URL with scheme `d:` on Windows, so the loader is named as a file URL.
+      execArgv: ['--import', pathToFileURL(join(root, 'node_modules', 'tsx', 'dist', 'esm', 'index.mjs')).href],
       env: { TSX_TSCONFIG_PATH: join(root, 'tsconfig.json') },
     }
   }
@@ -818,7 +838,8 @@ export class InstanceManager {
     if (process.platform !== 'linux' && process.platform !== 'darwin') {
       throw new Error(
         `dsh-login: per-user instances need POSIX accounts and process isolation, which this host (${process.platform}) `
-        + 'does not provide; register administrators only, or run the hub on Linux or macOS',
+        + 'does not provide; run the hub on Linux or macOS, or set instances.isolation to "none" for a '
+        + 'single-identity development deployment (users then share this host account)',
       )
     }
     if (typeof process.getuid === 'function' && process.getuid() !== 0) {
@@ -1003,7 +1024,8 @@ export class InstanceManager {
   private async runPnpmInstall(profileDir: string): Promise<void> {
     this.options.logger.warn(`dsh-login: installing a user environment in ${profileDir}`)
     await new Promise<void>((resolveInstall, rejectInstall) => {
-      const child = spawn('pnpm', ['install', '--reporter=silent'], { cwd: profileDir, stdio: ['ignore', 'pipe', 'pipe'] })
+      const invocation = pnpmInvocation(['install', '--reporter=silent'])
+      const child = spawn(invocation.file, invocation.argv, { cwd: profileDir, stdio: ['ignore', 'pipe', 'pipe'] })
       let stderr = ''
       child.stdout.on('data', () => {
         // Silent reporter: drain so the pipe never blocks.

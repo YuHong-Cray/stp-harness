@@ -1234,7 +1234,11 @@ function serverOf(ctx: Context): Server {
  */
 export function apply(ctx: Context, rowConfig: Config = {}): void {
   mountGate(ctx, rowConfig).catch((error: unknown) => {
-    ctx.logger.error(`dsh-login: the login gate failed to start: ${error instanceof Error ? error.message : String(error)}`)
+    const reason = error instanceof Error ? error.message : String(error)
+    ctx.logger.error(`dsh-login: the login gate failed to start: ${reason}`)
+    // A failed mount leaves the app served without a login page. The terminal
+    // the operator launched from is the one place that can say why.
+    console.error(`dsh-login: the login gate failed to start (the app is served without it): ${reason}`)
   })
 }
 

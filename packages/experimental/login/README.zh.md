@@ -108,7 +108,8 @@ pnpm dsh web --no-open
 <a id="known-limitations-and-deferred-work"></a>
 
 - 按用户实例隔离（`instances.isolation: "uid"`）要求 hub 以 root 运行，且实例根目录可被租户账号穿越；`instances.isolation: "none"` 保留旧的单身份实例，仅供开发。
-- 按用户实例仅支持 POSIX：Windows 上的 hub 会拒绝创建实例并说明此处只支持管理员，因为其依赖的隔离属于 Linux/macOS 的账号与进程模型。该拒绝发生在安装 profile 之前，因此登录会直接报告而不是等待供给完成。
+- 按用户实例在 `instances.isolation` 为 `"uid"` 时仅支持 POSIX：其依赖的是 Linux/macOS 的账号与进程模型，且 hub 须以 root 运行。Windows 上或单身份开发部署可把 `instances.isolation` 设为 `"none"`；此时每个用户实例仍以 hub 自己的 OS 账号运行，用户之间只靠进程与 `DSH_HOME` 隔离，而不是 OS 身份。uid 模式的拒绝发生在安装 profile 之前，因此登录会直接报告而不是等待供给完成。
+- 供给会用 PATH 上的 `pnpm` 安装租户 profile；Windows 上该 shim 经 `cmd.exe` 执行，源码平面的实例则通过 tsx 的 `file://` URL 启动。
 - 首次登录会触发租户的 `pnpm install`，该次登录需要等待安装完成。
 - 个人实例只继承共享的浏览器会话密钥，不继承任何提供方凭据；每个用户自行配置模型访问。
 - 个人实例绑定 hub 自身的监听地址，交接跳转也指向该地址，因此两者始终一致。把 hub 指向回环（`webserver.host: 127.0.0.1`）可让用户会话只留在本机；指向某个具体的局域网地址则提供给网络。实例无法在 hub 未绑定的地址上访问。
