@@ -63,7 +63,7 @@ An administrator adds more administrators by editing `adminUsers` and registerin
 <a id="what-you-get"></a>
 ### What you get
 
-- `/dsh-login/login`, `/dsh-login/register`, `/dsh-login/logout`, `/dsh-login/account`, `/dsh-login/users`, `/dsh-login/state` and `/dsh-login/health` on the hub.
+- `/dsh-login/login`, `/dsh-login/register`, `/dsh-login/logout`, `/dsh-login/account`, `/dsh-login/users`, `/dsh-login/enter`, `/dsh-login/state` and `/dsh-login/health` on the hub. A regular user's page request continues through `/dsh-login/enter`, which ensures the instance and mints a fresh handoff instead of redirecting to a bare instance port.
 - A right-Sidebar user-management console for administrators: approve pending registrations, reject or remove accounts. Removing an account also revokes its gate sessions and deletes its personal instance.
 - A per-user `dsh web` instance for each regular user, provisioned on their first sign-in.
 

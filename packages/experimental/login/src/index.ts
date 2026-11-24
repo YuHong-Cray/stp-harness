@@ -113,6 +113,7 @@ const STATE_PATH = '/dsh-login/state'
 const HEALTH_PATH = '/dsh-login/health'
 const ACCOUNT_PATH = '/dsh-login/account'
 const USERS_PATH = '/dsh-login/users'
+const ENTER_PATH = '/dsh-login/enter'
 const BODY_LIMIT = 64 * 1024
 const INNER_MAX_AGE_DAYS = 30
 const INNER_MAX_AGE_MS = INNER_MAX_AGE_DAYS * 24 * 60 * 60 * 1000
@@ -316,6 +317,26 @@ function loginRedirect(req: IncomingMessage): string {
   } catch {
     // The bare login page is always a safe target.
     return LOGIN_PATH
+  }
+}
+
+/**
+ * The hub's continue route for a signed-in regular user: it ensures that
+ * user's instance and mints a fresh handoff, then redirects there. A bare
+ * instance URL is not enough — the instance gate accepts only a handoff or an
+ * inner cookie, so redirecting without one loops between the two gates.
+ * @param req - the request that the user tried to reach.
+ * @returns the enter URL carrying this request as `next`.
+ */
+export function enterRedirect(req: IncomingMessage): string {
+  try {
+    const url = new URL(req.url ?? '/', 'http://x')
+    const next = `${url.pathname}${url.search}`
+    if (!next.startsWith('/') || next.startsWith('//') || /[\r\n\u0000]/u.test(next) || next.length > 512) return ENTER_PATH
+    return `${ENTER_PATH}?next=${encodeURIComponent(next)}`
+  } catch {
+    // The bare enter route always resolves to the instance root.
+    return ENTER_PATH
   }
 }
 
@@ -623,8 +644,9 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
 
   /**
    * Admission decision. Administrators use the hub directly; a regular user's
-   * session only reaches the auth surface — everything else goes to their own
-   * instance, or back to the login page when its port is unknown.
+   * session only reaches the auth surface — everything else continues through
+   * `/dsh-login/enter`, which ensures the instance and mints a handoff. A bare
+   * instance URL cannot pass the instance gate, so it would loop.
    */
   const decide = (req: IncomingMessage): Verdict => {
     if (fallbackActive) return { ok: true, reason: 'fallback' }
@@ -634,10 +656,8 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
     if (user === undefined || isAdmin(user)) return verdict
     const path = pathnameOf(req)
     if (path.startsWith(AUTH_PREFIX)) return verdict
-    const port = knownPorts.get(user)
-    if (port === undefined) return { ok: false, reason: 'instance-surface', status: 401, redirect: loginRedirect(req) }
     if (req.method === 'GET' || req.method === 'HEAD') {
-      return { ok: false, reason: 'instance-surface', status: 401, redirect: `http://${hubBindHost()}:${String(port)}/` }
+      return { ok: false, reason: 'instance-surface', status: 401, redirect: enterRedirect(req) }
     }
     return { ok: false, reason: 'instance-surface', status: 401 }
   }
@@ -713,8 +733,17 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
   /**
    * Regular-user handoff: make sure the user's instance is up (provisioning on
    * first use), then redirect to it with a short-lived handoff token.
+   * @param res - the response.
+   * @param username - the signed-in regular user.
+   * @param next - the validated return path.
+   * @param presentedToken - the caller's current gate token, reused when valid.
    */
-  const handoffRedirect = async (res: ServerResponse, username: string, next: string): Promise<void> => {
+  const handoffRedirect = async (
+    res: ServerResponse,
+    username: string,
+    next: string,
+    presentedToken?: string,
+  ): Promise<void> => {
     const hostNoPort = hubBindHost()
     const port = await manager().ensure(username)
     knownPorts.set(username, port)
@@ -727,14 +756,55 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
     const target = handoffTarget(authority, next)
     const handoff = mintHandoffToken(innerSecret, authority, HUB_HANDOFF_TTL_SEC)
     const location = `${target}${target.includes('?') ? '&' : '?'}handoff=${encodeURIComponent(handoff.value)}`
-    const cookies = [cookieHeader(COOKIE_NAME, sessions.issue(username), cfg.sessionTtlSec)]
+    const token = presentedToken !== undefined && sessions.get(presentedToken)?.user === username
+      ? presentedToken
+      : sessions.issue(username)
+    const cookies = [cookieHeader(COOKIE_NAME, token, cfg.sessionTtlSec)]
     res.writeHead(302, { location, 'set-cookie': cookies, 'cache-control': 'no-store' })
     res.end()
   }
 
   /**
+   * `/dsh-login/enter`: continue a signed-in regular user into their instance.
+   * The hub mints a fresh handoff every time, so "进入应用", a page refresh, or
+   * a return after a hub restart reaches the instance instead of bouncing
+   * between the two gates.
+   * @param req - the request.
+   * @param res - the response.
+   * @param url - the parsed request URL, whose `next` is the hub path to open.
+   */
+  const handleEnter = async (req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> => {
+    const user = sessionUser(req)
+    if (user === undefined) {
+      res.writeHead(302, {
+        location: `${LOGIN_PATH}?next=${encodeURIComponent(ENTER_PATH)}`,
+        'cache-control': 'no-store',
+      })
+      res.end()
+      return
+    }
+    if (isAdmin(user)) {
+      // Administrators have no instance; their hub is the destination.
+      res.writeHead(302, { location: '/', 'cache-control': 'no-store' })
+      res.end()
+      return
+    }
+    const next = safeNext(url.searchParams.get('next'), '/', absoluteNextAllowed(cfg.instances.portBase, hubBindHost()))
+    try {
+      await handoffRedirect(res, user, next, parseCookies(req.headers.cookie)[COOKIE_NAME])
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      ctx.logger.warn(`dsh-login: instance handoff for ${user} failed: ${reason}`)
+      json(res, 503, { error: `独立环境准备失败：${reason}` })
+    }
+  }
+
+  /**
    * Sign an administrator into the hub itself: issue the gate and GUI cookies
    * and answer either the JSON protocol the page uses or a plain redirect.
+   * An absolute `next` that passed validation names an instance port; an
+   * administrator there would hit the instance gate without a handoff and
+   * loop, so the hub root answers instead.
    * @param req - the login or registration request.
    * @param res - the response.
    * @param username - the administrator account.
@@ -746,13 +816,14 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
     username: string,
     next: string,
   ): Promise<void> => {
+    const target = next.startsWith('http://') || next.startsWith('https://') ? '/' : next
     const cookies = await loginCookies(req, username, true)
     if (req.headers['x-dsh-login-json'] === '1') {
       res.writeHead(200, { 'content-type': 'application/json', 'set-cookie': cookies, 'cache-control': 'no-store' })
-      res.end(JSON.stringify({ ok: true, target: next }))
+      res.end(JSON.stringify({ ok: true, target }))
       return
     }
-    res.writeHead(302, { location: next, 'set-cookie': cookies, 'cache-control': 'no-store' })
+    res.writeHead(302, { location: target, 'set-cookie': cookies, 'cache-control': 'no-store' })
     res.end()
   }
 
@@ -1068,6 +1139,10 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
     }
     if (path === USERS_PATH) {
       await handleUsers(req, res, url)
+      return
+    }
+    if (path === ENTER_PATH && req.method === 'GET') {
+      await handleEnter(req, res, url)
       return
     }
     if (path === LOGIN_PATH && req.method === 'GET') {

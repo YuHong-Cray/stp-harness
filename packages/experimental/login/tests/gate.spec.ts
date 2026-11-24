@@ -5,6 +5,7 @@
  * redirect, and the fallback that serves the app when the login cannot work.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import type { IncomingMessage } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -14,7 +15,7 @@ import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
 import * as Login from '../src/index.ts'
-import { handoffTarget, instanceAuthority } from '../src/index.ts'
+import { enterRedirect, handoffTarget, instanceAuthority } from '../src/index.ts'
 import { hashPassword } from '../src/auth.ts'
 import { innerCookieName, mintHandoffToken } from '../src/inner.ts'
 import { SqliteStore } from '../src/store.ts'
@@ -316,6 +317,45 @@ describe('administrator bootstrap', () => {
       // that this host can never isolate a user; a sign-in must not wait for it.
       expect(Date.now() - started).toBeLessThan(15_000)
       expect(existsSync(join(instances, 'worker', 'instance.json'))).toBe(false)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+})
+
+describe('instance enter route', () => {
+  it('carries the requested hub path as next', () => {
+    const request = (url: string): IncomingMessage => ({ url }) as IncomingMessage
+    expect(enterRedirect(request('/settings?tab=models')))
+      .toBe('/dsh-login/enter?next=%2Fsettings%3Ftab%3Dmodels')
+    expect(enterRedirect(request('/'))).toBe('/dsh-login/enter?next=%2F')
+    // Protocol-relative input parses to the root, never to another host.
+    expect(enterRedirect(request('//evil.example/'))).toBe('/dsh-login/enter?next=%2F')
+    expect(enterRedirect(request(`/${'x'.repeat(600)}`))).toBe('/dsh-login/enter')
+  })
+
+  it('sends an administrator to the hub and an anonymous visitor to the login page', { timeout: 60_000 }, async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-login-home-'))
+    roots.push(home)
+    process.env['DSH_HOME'] = home
+    const secret = Buffer.alloc(32, 10).toString('base64url')
+    const ctx = await boot(home, secret)
+    try {
+      const port = ctx.webServer.port ?? 0
+      const admin = await post(port, '/dsh-login/register', {
+        username: 'boss', password: 'password1', password2: 'password1',
+      })
+      const adminCookie = gateCookieOf(admin)
+      const enter = await fetch(`http://127.0.0.1:${String(port)}/dsh-login/enter`, {
+        headers: { cookie: adminCookie },
+        redirect: 'manual',
+      })
+      expect(enter.status).toBe(302)
+      expect(enter.headers.get('location')).toBe('/')
+
+      const anonymous = await fetch(`http://127.0.0.1:${String(port)}/dsh-login/enter`, { redirect: 'manual' })
+      expect(anonymous.status).toBe(302)
+      expect(anonymous.headers.get('location')).toContain('/dsh-login/login')
     } finally {
       await ctx.fiber.dispose()
     }
