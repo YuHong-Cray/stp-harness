@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import http from 'node:http'
+import { ssoSecret } from './sso.js'
 
 const PIDFILE = '.ttot.pid'
 const LOGFILE = '.ttot-server.log'
@@ -70,6 +71,9 @@ export class ServerManager {
         HTTP_PORT: String(this.httpPort),
         HTTPS_PORT: String(this.httpsPort),
         SMS_PROVIDER: this.smsProvider,
+        // The chat server verifies SSO tickets with the same secret the UI row
+        // signs with; only this origin can mint a valid ticket.
+        TTOT_SSO_SECRET: ssoSecret(),
       },
       stdio: ['ignore', logFd, logFd],
       detached: true,

@@ -12,19 +12,10 @@
 import type { AccountRow } from './store.ts'
 import type { DefaultModelSelection, ProviderSummary } from './model-config.ts'
 import { KNOWN_APIS, listPresets } from './provider-presets.ts'
+import { BRAND_MARK_SRC } from './brand.ts'
 
-const LOGO_SVG = `<svg width="40" height="40" viewBox="0 0 48 48" fill="none" aria-hidden="true">
-  <defs>
-    <linearGradient id="dshlg" x1="6" y1="4" x2="42" y2="44" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#6d8bff"/>
-      <stop offset="1" stop-color="#3350d8"/>
-    </linearGradient>
-  </defs>
-  <rect x="3" y="3" width="42" height="42" rx="12" fill="url(#dshlg)" opacity="0.16"/>
-  <rect x="3.75" y="3.75" width="40.5" height="40.5" rx="11.25" stroke="url(#dshlg)" stroke-opacity="0.55" stroke-width="1.5"/>
-  <path d="M24 12 L34 24 L24 36 L14 24 Z" stroke="url(#dshlg)" stroke-width="2.4" fill="none" stroke-linejoin="round"/>
-  <circle cx="24" cy="24" r="3.2" fill="#6d8bff"/>
-</svg>`
+/** The product name shown on the login page. */
+const BRAND_NAME = 'STP Harness'
 
 function escapeHtml(value: unknown): string {
   return String(value)
@@ -97,10 +88,10 @@ export function loginPage(options: LoginPageOptions = {}): string {
   <title>登录 · STP Harness</title>
   <style>
     :root{
-      --bg:#0a0c11; --card:#11141c; --card2:#0d1017;
-      --line:#232936; --line-strong:#303949;
-      --text:#e8ebf2; --muted:#8b94a7; --faint:#5b6478;
-      --accent:#5b7cfa; --accent-strong:#4463ef;
+      --bg:#0f1115; --card:#131722; --card2:#0e1119;
+      --line:#232936; --line-strong:#2f3844;
+      --text:#f9fafb; --muted:#cfd3d6; --faint:#adb2b8;
+      --accent:#5686fe; --accent-strong:#3b82f6;
       --ok:#3ecf8e; --err-bg:#2a1518; --err-line:#5c2b30; --err-text:#ff9d94;
       --warn-bg:#2a2213; --warn-line:#57431d; --warn-text:#ffd97a;
     }
@@ -109,12 +100,12 @@ export function loginPage(options: LoginPageOptions = {}): string {
     body{
       min-height:100vh; display:flex; flex-direction:column; align-items:center; justify-content:center;
       background:var(--bg); color:var(--text);
-      font:15px/1.6 ui-sans-serif,system-ui,-apple-system,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+      font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Helvetica Neue",Helvetica,Arial,sans-serif;
       padding:24px 16px; position:relative; overflow-x:hidden;
     }
     body::before{
       content:""; position:fixed; inset:-40% -20% auto -20%; height:70vh; pointer-events:none;
-      background:radial-gradient(60% 55% at 50% 35%, rgba(91,124,250,.20), transparent 70%);
+      background:radial-gradient(60% 55% at 50% 35%, rgba(86,134,254,.22), transparent 70%);
       filter:blur(10px);
     }
     .card{
@@ -122,19 +113,20 @@ export function loginPage(options: LoginPageOptions = {}): string {
       background:linear-gradient(180deg,var(--card),var(--card2));
       border:1px solid var(--line); border-radius:18px;
       padding:30px 28px 22px;
-      box-shadow:0 24px 70px rgba(0,0,0,.5), 0 2px 8px rgba(0,0,0,.35);
+      box-shadow:0 24px 70px rgba(0,0,0,.55), 0 2px 8px rgba(0,0,0,.4);
     }
     .brand{display:flex; align-items:center; gap:12px; margin-bottom:22px}
     .brand .mark{flex:0 0 auto; display:flex}
-    .brand .name{font-size:16px; font-weight:650; letter-spacing:.2px}
-    .brand .name small{display:block; font-size:11px; font-weight:400; color:var(--faint); letter-spacing:.6px; margin-top:1px}
+    .brand .mark img{display:block; width:40px; height:40px; border-radius:9px}
+    .brand .name{font-size:18px; font-weight:700; letter-spacing:.02em; color:var(--text)}
+    .brand .name small{display:block; font-size:11px; font-weight:400; color:var(--faint); letter-spacing:.5px; margin-top:2px}
     .state-bar{
       display:none; align-items:center; justify-content:space-between; gap:10px;
-      background:rgba(91,124,250,.08); border:1px solid rgba(91,124,250,.30); border-radius:10px;
-      padding:8px 12px; margin-bottom:16px; font-size:13px; color:#c3cdf8;
+      background:rgba(86,134,254,.10); border:1px solid rgba(86,134,254,.32); border-radius:10px;
+      padding:8px 12px; margin-bottom:16px; font-size:13px; color:var(--muted);
     }
     .state-bar.show{display:flex}
-    .state-bar a{color:#aab8ff; text-decoration:none; font-weight:600}
+    .state-bar a{color:var(--accent); text-decoration:none; font-weight:600}
     .state-bar a:hover{text-decoration:underline}
     .tabs{
       display:flex; gap:4px; background:var(--card2); border:1px solid var(--line);
@@ -158,7 +150,7 @@ export function loginPage(options: LoginPageOptions = {}): string {
       padding:0 42px 0 14px; outline:none; transition:border-color .15s ease, box-shadow .15s ease;
     }
     .control input::placeholder{color:var(--faint)}
-    .control input:focus{border-color:var(--accent); box-shadow:0 0 0 3px rgba(91,124,250,.18)}
+    .control input:focus{border-color:var(--accent); box-shadow:0 0 0 3px rgba(86,134,254,.20)}
     .eye{
       position:absolute; right:6px; top:50%; transform:translateY(-50%);
       width:32px; height:32px; border:0; border-radius:8px; background:transparent;
@@ -199,8 +191,8 @@ export function loginPage(options: LoginPageOptions = {}): string {
 <body>
   <main class="card" aria-busy="false">
     <div class="brand">
-      <span class="mark">${LOGO_SVG}</span>
-      <div class="name">STP Harness<small>Web GUI · 统一登录</small></div>
+      <span class="mark"><img src="${BRAND_MARK_SRC}" width="40" height="40" alt="" aria-hidden="true" /></span>
+      <div class="name">${BRAND_NAME}<small>Web GUI · 统一登录</small></div>
     </div>
 
     <div class="state-bar" id="state-bar">
@@ -643,6 +635,10 @@ export interface ModelsPageOptions {
   readonly error?: string
   /** Why the directory could not be read (the add form stays usable). */
   readonly readError?: string
+  /** The previously submitted add-form values, kept so a failed save does not
+   *  wipe what the administrator/user already typed. The API key is never
+   *  echoed back. */
+  readonly draft?: Record<string, unknown>
   /** Back link target. */
   readonly backHref: string
   /** Back link label. */
@@ -696,34 +692,87 @@ function providerRows(providers: readonly ProviderSummary[], defaultModel: Defau
  * @param action - the form target.
  * @returns the add-provider form (preset and custom fields in one form).
  */
-function addProviderForm(action: string): string {
+function addProviderForm(action: string, draft: Record<string, unknown> | undefined): string {
   const presets = listPresets()
   const presetOptions = presets
-    .map(preset => `<option value="${escapeHtml(preset.id)}">${escapeHtml(preset.name)}（${escapeHtml(preset.id)}）</option>`)
+    .map(preset => `<option value="${escapeHtml(preset.id)}"${(draft?.['presetId'] ?? '') === preset.id ? ' selected' : ''}>${escapeHtml(preset.name)}（${escapeHtml(preset.id)}）</option>`)
     .join('')
-  const apiOptions = KNOWN_APIS.map(api => `<option value="${escapeHtml(api)}">${escapeHtml(api)}</option>`).join('')
-  return `<form method="post" action="${escapeHtml(action)}" class="add">
+  const apiOptions = KNOWN_APIS.map(api => `<option value="${escapeHtml(api)}"${(draft?.['api'] ?? '') === api ? ' selected' : ''}>${escapeHtml(api)}</option>`).join('')
+  const draftKind = draft?.['kind'] === 'custom' ? 'custom' : 'preset'
+  const draftSetDefault = draft?.['setDefault'] === true || draft?.['setDefault'] === 'true' || draft?.['setDefault'] === 'on'
+  const rawModels = draft?.['models']
+  const modelsText = Array.isArray(rawModels) ? rawModels.join('\n') : String(rawModels ?? '')
+  const field = (key: string): string => escapeHtml(String(draft?.[key] ?? ''))
+  return `<form method="post" action="${escapeHtml(action)}" class="add" id="add-provider-form">
+  <input type="hidden" name="action" value="add" />
   <h2>添加模型提供方</h2>
-  <p class="sub">内置模型公司只需粘贴官方 API 密钥；其他服务使用「自定义」，填写协议、地址和模型 ID。</p>
+  <p class="sub">内置模型公司只需粘贴官方 API 密钥；其他服务使用「自定义」，填写协议、地址和模型 ID。填写后可点「自动获取模型列表」直接拉取模型。</p>
   <div class="radios">
-    <label><input type="radio" name="kind" value="preset" checked /> 内置模型公司</label>
-    <label><input type="radio" name="kind" value="custom" /> 自定义</label>
+    <label><input type="radio" name="kind" value="preset"${draftKind === 'preset' ? ' checked' : ''} /> 内置模型公司</label>
+    <label><input type="radio" name="kind" value="custom"${draftKind === 'custom' ? ' checked' : ''} /> 自定义</label>
   </div>
   <div class="field"><label for="presetId">模型公司</label><select id="presetId" name="presetId">${presetOptions}</select></div>
-  <div class="field"><label for="apiKey">API 密钥（内置模型公司必填；自定义可留空沿用已保存密钥）</label>
+  <div class="field"><label for="apiKey">API 密钥（内置模型公司必填；自定义可留空沿用已保存密钥；为安全起见失败后不回显）</label>
     <input id="apiKey" name="apiKey" type="password" autocomplete="new-password" placeholder="粘贴官网签发的原始密钥" /></div>
   <fieldset>
     <legend>自定义提供方（仅「自定义」时使用）</legend>
-    <div class="field"><label for="providerId">提供方标识（2-32 位小写字母/数字/连字符）</label><input id="providerId" name="providerId" type="text" autocomplete="off" /></div>
-    <div class="field"><label for="displayName">显示名（可选）</label><input id="displayName" name="displayName" type="text" autocomplete="off" /></div>
+    <div class="field"><label for="providerId">提供方标识（2-32 位小写字母/数字/连字符）</label><input id="providerId" name="providerId" type="text" autocomplete="off" value="${field('providerId')}" /></div>
+    <div class="field"><label for="displayName">显示名（可选）</label><input id="displayName" name="displayName" type="text" autocomplete="off" value="${field('displayName')}" /></div>
     <div class="field"><label for="api">协议</label><select id="api" name="api">${apiOptions}</select></div>
-    <div class="field"><label for="baseURL">API 地址（http(s)://）</label><input id="baseURL" name="baseURL" type="text" autocomplete="off" placeholder="https://…/v1" /></div>
-    <div class="field"><label for="models">模型 ID（多个用逗号或换行分隔）</label><textarea id="models" name="models" rows="2"></textarea></div>
+    <div class="field"><label for="baseURL">API 地址（http(s)://）</label><input id="baseURL" name="baseURL" type="text" autocomplete="off" placeholder="https://…/v1" value="${field('baseURL')}" /></div>
+    <div class="field"><label for="models">模型 ID（可手填多个，或点「自动获取模型列表」从提供方拉取）</label>
+      <textarea id="models" name="models" rows="3">${escapeHtml(modelsText)}</textarea>
+      <button type="button" id="discover-models">自动获取模型列表</button></div>
   </fieldset>
-  <div class="field"><label><input type="checkbox" name="setDefault" value="true" /> 同时设为默认模型</label>
-    <input name="defaultModel" type="text" autocomplete="off" placeholder="默认模型 ID（勾选时必填）" /></div>
+  <div class="field"><label><input type="checkbox" name="setDefault" value="true"${draftSetDefault ? ' checked' : ''} /> 同时设为默认模型</label>
+    <input name="defaultModel" id="defaultModel" type="text" autocomplete="off" placeholder="默认模型 ID（勾选时必填）" value="${field('defaultModel')}" /></div>
   <button class="primary" type="submit">保存</button>
-</form>`
+</form>
+<script>
+(function () {
+  const button = document.getElementById('discover-models')
+  if (!button) return
+  button.addEventListener('click', async function () {
+    const form = document.getElementById('add-provider-form')
+    if (!form) return
+    const fd = new FormData(form)
+    const body = {
+      action: 'discover',
+      kind: fd.get('kind') === 'custom' ? 'custom' : 'preset',
+      presetId: String(fd.get('presetId') || ''),
+      providerId: String(fd.get('providerId') || ''),
+      api: String(fd.get('api') || ''),
+      baseURL: String(fd.get('baseURL') || ''),
+      apiKey: String(fd.get('apiKey') || ''),
+    }
+    const original = button.textContent
+    button.disabled = true
+    button.textContent = '获取中…'
+    try {
+      const response = await fetch(form.getAttribute('action'), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok || !data || data.ok === false) {
+        throw new Error((data && data.error) || ('HTTP ' + String(response.status)))
+      }
+      const models = Array.isArray(data.models) ? data.models.map((m) => (m && m.id ? m.id : m)) : []
+      if (models.length === 0) throw new Error('该提供方未返回任何模型')
+      document.getElementById('models').value = models.join('\\n')
+      const dm = document.getElementById('defaultModel')
+      if (dm && dm.value === '') dm.value = models[0]
+      alert('已获取 ' + String(models.length) + ' 个模型，已填入「模型 ID」')
+    } catch (error) {
+      alert('获取模型列表失败：' + (error instanceof Error ? error.message : String(error)))
+    } finally {
+      button.disabled = false
+      button.textContent = original
+    }
+  })
+})()
+</script>`
 }
 
 /**
@@ -733,7 +782,7 @@ function addProviderForm(action: string): string {
  * @returns the page HTML.
  */
 export function modelsPage(options: ModelsPageOptions): string {
-  const { heading, lead, action, providers, defaultModel, notice = '', error = '', readError = '', backHref, backLabel } = options
+  const { heading, lead, action, providers, defaultModel, notice = '', error = '', readError = '', draft, backHref, backLabel } = options
   const banners = [
     notice === '' ? '' : `<div class="banner ok" role="status">${escapeHtml(notice)}</div>`,
     error === '' ? '' : `<div class="banner err" role="alert">${escapeHtml(error)}</div>`,
@@ -805,7 +854,7 @@ export function modelsPage(options: ModelsPageOptions): string {
     <thead><tr><th>提供方</th><th>协议 / 地址</th><th>模型</th><th>API 密钥</th><th>默认</th><th>操作</th></tr></thead>
     <tbody>${providerRows(providers, defaultModel, action)}</tbody>
   </table></div>
-  ${addProviderForm(action)}
+  ${addProviderForm(action, draft)}
 </main></body></html>
 `
 }

@@ -3,8 +3,9 @@
  *
  * Registers one model-facing tool, `ttot`, which:
  *  - manages the bundled chat server (start/stop/status);
- *  - manages USERS from the dsh-login account base (the MySQL dsh-login
- *    table configured by $DSH_HOME/dsh-login.json): list dsh users, create
+ *  - manages USERS from the dsh-login account base (the built-in local
+ *    dsh-login store under $DSH_HOME, or the shared MySQL table when
+ *    $DSH_HOME/dsh-login.json configures one): list dsh users, create
  *    dsh users, and mirror each approved dsh user into a matching chat
  *    account (same username, dsh admins become chat admins);
  *  - operates the chat: friends, private messages over WebSocket, generic
@@ -12,7 +13,8 @@
  *    standalone (web-UI human) accounts.
  *
  * Dependency-free at the dsh side except packages resolved from this
- * package's own node_modules (mysql2, bcryptjs, uuid, better-sqlite3).
+ * package's own node_modules (mysql2, bcryptjs, uuid, better-sqlite3); the
+ * local dsh-login store uses Node's built-in `node:sqlite`.
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -38,8 +40,9 @@ const ACTIONS = [
 
 const TOOL_DESCRIPTION = [
   'T-to-T (聊聊) instant-messaging app: manage the bundled chat server and operate it.',
-  'Account mirroring reads a dsh-login MySQL account table when $DSH_HOME/dsh-login.json',
-  '  configures one: users lists those accounts with their chat state; dsh-add creates one',
+  'Account mirroring reads the dsh-login user base (the built-in local store,',
+  '  or a shared MySQL table when $DSH_HOME/dsh-login.json configures one): users lists',
+  '  those accounts with their chat state; dsh-add creates one',
   '  (approved, 8-128 char password) and mirrors it into chat; dsh-sync mirrors every approved',
   '  account into a same-name chat account (dsh admins become chat admins). Passwordless',
   '  mirroring logs in as the dsh account and re-keys the chat account with that password.',
@@ -156,20 +159,21 @@ export function apply(ctx, config) {
     return sessions.find((s) => s.role === 'admin') || sessions[0]
   }
 
-  // ── dsh-login user base (MySQL) ──
+  // ── dsh-login user base (local store or shared MySQL) ──
   function dshAdmins(cfg) {
     return cfg && Array.isArray(cfg.adminUsers) ? cfg.adminUsers : []
   }
   async function openDsh() {
     const found = resolveDshDbConfig()
     if (!found) {
-      throw new Error('no dsh-login db config found (need a db section in $DSH_HOME/dsh-login.json)')
+      throw new Error('no dsh-login config found (need $DSH_HOME/dsh-login.json or /root/.dsh/dsh-login.json)')
     }
-    const dsh = new DshUsers(found.cfg)
+    const dsh = new DshUsers(found.store)
+    await dsh.ensureTable()
     const health = await dsh.health()
     if (health !== 'up') {
       await dsh.close()
-      throw new Error('dsh-login database not reachable: ' + health)
+      throw new Error('dsh-login store not reachable: ' + health)
     }
     return { dsh, found }
   }
@@ -308,9 +312,10 @@ export function apply(ctx, config) {
         try {
           const found = resolveDshDbConfig()
           if (found) {
-            const dsh = new DshUsers(found.cfg)
+            const dsh = new DshUsers(found.store)
+            await dsh.ensureTable()
             const health = await dsh.health()
-            data.dshLogin = { db: health, table: found.cfg.db.table, adminUsers: dshAdmins(found.cfg) }
+            data.dshLogin = { db: health, driver: found.store.driver, table: found.store.table, adminUsers: dshAdmins(found.cfg) }
             if (health === 'up') data.dshUserCount = (await dsh.listUsers()).length
             await dsh.close()
           }

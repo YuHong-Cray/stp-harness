@@ -1,6 +1,6 @@
 {
   "name": "@deepseek-ai/dsh-ttot-chat",
-  "description": "Experimental T-to-T (\u804a\u804a) chat: a bundled instant-messaging web app behind one model tool, with dsh-login user mirroring, a same-origin entry button, and its server lifecycle managed by the plugin",
+  "description": "Experimental T-to-T (\u804a\u804a) chat: a bundled instant-messaging web app behind one model tool, with dsh-login user mirroring (local store or a shared MySQL table), a same-origin entry button, and its server lifecycle managed by the plugin",
   "version": "0.2.2-rc.2",
   "icon": "./icon.svg",
   "publishConfig": {
@@ -15,16 +15,16 @@
     "node": ">=22.19"
   },
   "type": "module",
-  "main": "lib/index.js",
+  "main": "src/index.js",
   "types": "lib/types/index.d.ts",
   "exports": {
     ".": {
       "types": "./lib/types/index.d.ts",
-      "default": "./lib/index.js"
+      "default": "./src/index.js"
     },
     "./ui": {
       "types": "./lib/types/ui.d.ts",
-      "default": "./lib/types/ui.js"
+      "default": "./src/ui.js"
     },
     "./package.json": "./package.json",
     "./cordis.patch.yml": "./cordis.patch.yml",

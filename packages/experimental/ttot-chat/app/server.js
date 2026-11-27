@@ -542,6 +542,84 @@ app.post('/api/login', async (req, res) => {
   res.json({ token, username: user.username, role: user.role });
 });
 
+// ── Single sign-on (SSO) ────────────────────────────────────────────────────
+// The GUI (where the dsh-login cookie is valid) mints a short-lived signed
+// ticket and carries it to this server's own origin; a browser here cannot send
+// the SameSite=Strict gate cookie, so the ticket is the only credential. Both
+// sides share one HMAC secret (TTOT_SSO_SECRET). The ticket binds a dsh-login
+// user (and its chat role); redeeming it provisions the chat account on demand
+// and issues a fresh chat token, so a dsh-login user never needs a separate
+// chat registration or password.
+const { createHmac, timingSafeEqual } = crypto;
+
+const SSO_SECRET = process.env.TTOT_SSO_SECRET || '';
+const SSO_TICKET_TTL_MS = 120 * 1000;
+const ssosRedeemed = new Set();
+
+/**
+ * Verify an SSO ticket and return its claims, rejecting expired and reused ones.
+ * Keep this in lockstep with `src/sso.js` (same payload/mac encoding).
+ * @param {string} ticket - the ticket to check.
+ * @returns {{username: string, role: 'admin'|'user'} | undefined}
+ */
+function verifySsoTicket(ticket) {
+  if (!SSO_SECRET || typeof ticket !== 'string') return undefined;
+  const parts = ticket.split('.');
+  if (parts.length !== 3 || parts[0] !== 'v1') return undefined;
+  const [, payload, mac] = parts;
+  const expected = createHmac('sha256', SSO_SECRET).update(payload).digest('hex');
+  const a = Buffer.from(mac, 'hex');
+  const b = Buffer.from(expected, 'hex');
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return undefined;
+  let claims;
+  try {
+    claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+  } catch { return undefined; }
+  if (!claims || typeof claims.u !== 'string' || typeof claims.e !== 'number') return undefined;
+  if (claims.e <= Date.now()) return undefined;
+  const nonce = claims.n;
+  if (typeof nonce === 'string' && nonce !== '') {
+    if (ssosRedeemed.has(nonce)) return undefined; // one-time use
+    ssosRedeemed.add(nonce);
+    if (ssosRedeemed.size > 2048) {
+      // Drop the oldest nonces once the set grows; tickets expire in 120s anyway.
+      const drop = ssosRedeemed.values().next().value;
+      if (drop !== undefined) ssosRedeemed.delete(drop);
+    }
+  }
+  return { username: claims.u, role: claims.r === 'admin' ? 'admin' : 'user' };
+}
+
+// Redeem an SSO ticket: auto-provision the chat account and issue a token.
+app.post('/api/sso', (req, res) => {
+  const { ticket } = req.body || {};
+  const claims = verifySsoTicket(String(ticket || ''));
+  if (!claims) return res.status(401).json({ error: 'SSO 凭证无效或已过期' });
+  const { username, role } = claims;
+  if (!/^[\u4e00-\u9fff\u3400-\u4dbfA-Za-z0-9._-]{2,32}$/.test(username)) {
+    return res.status(400).json({ error: '用户名不合法' });
+  }
+  // The dsh-login side owns who is a chat admin: create (or refresh) with the
+  // role the ticket carries, keeping an existing account's role only when the
+  // ticket does not mark it an admin (never demote a chat admin).
+  let user = db.prepare('SELECT id, username, role, status FROM users WHERE username = ?').get(username);
+  if (!user) {
+    // No password is known; a random verifier keeps the row usable by the
+    // ordinary login path and never leaves the account empty.
+    const hash = hashPassword(crypto.randomBytes(9).toString('base64url') + 'ss0!');
+    const info = db.prepare("INSERT INTO users (username, password, role, status) VALUES (?, ?, ?, 'active')")
+      .run(username, hash, role);
+    user = db.prepare('SELECT id, username, role, status FROM users WHERE id = ?').get(info.lastInsertRowid);
+  } else {
+    const nextRole = role === 'admin' ? 'admin' : (user.role || 'user');
+    db.prepare("UPDATE users SET role = ?, status = 'active' WHERE id = ?").run(nextRole, user.id);
+    user = db.prepare('SELECT id, username, role, status FROM users WHERE id = ?').get(user.id);
+  }
+  const token = uuidv4();
+  db.prepare('INSERT INTO tokens (token, user_id) VALUES (?, ?)').run(token, user.id);
+  res.json({ token, username: user.username, role: user.role });
+});
+
 // ── Account mirror API ──────────────────────────────────────────────────────
 // The mirroring tool (the plugin's `ttot` model tool) keeps chat accounts in
 // step with a dsh-login account base it reads itself; these three routes are

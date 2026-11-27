@@ -9,7 +9,7 @@ kind: "package-bundle"
 
 ## 概述
 
-把 T-to-T（聊聊）作为 Web GUI 的一项功能提供：一个悬浮入口按钮打开私聊、群聊、好友、朋友圈与 WebRTC 通话信令，由插件托管的聊天服务器提供。两行：`ttot` 注册模型工具，负责启停并操作该服务器（账号、好友、消息、通用 HTTP 与 WebSocket 调用）；`ttot-ui` 注入入口按钮，并把聊天代理到 GUI 自身的源上。配置 MySQL dsh-login 账号表后，该工具可把已批准的 dsh 用户镜像成同名聊天账号。聊天服务器在 harness 进程之外使用自己的数据库。实验功能。
+把 T-to-T（聊聊）作为 Web GUI 的一项功能提供：一个悬浮入口按钮打开私聊、群聊、好友、朋友圈与 WebRTC 通话信令，由插件托管的聊天服务器提供。两行：`ttot` 注册模型工具，负责启停并操作该服务器（账号、好友、消息、通用 HTTP 与 WebSocket 调用）；`ttot-ui` 注入入口按钮，并把聊天代理到 GUI 自身的源上。该工具读取 dsh-login 用户库（默认是内置的本地存储；当 `$DSH_HOME/dsh-login.json` 配置了共享 MySQL 表时则使用该表），并把已批准的 dsh 用户镜像成同名聊天账号。聊天服务器在 harness 进程之外使用自己的数据库。实验功能。
 
 ## 目录
 
@@ -29,7 +29,7 @@ pnpm dsh plugin --profile web add @deepseek-ai/dsh-ttot-chat
 pnpm dsh web --no-open
 ```
 
-首次启动会把聊天服务器复制到 `$DSH_HOME/ttot-chat`，在其中安装 `express`、`multer` 与 `ws`，然后启动。Web GUI 中的 💬 按钮打开聊天。使用聊天的人用手机号注册（开发模式下服务器会打印或返回短信验证码），或让智能体为其创建一个 dsh-login 账号。
+首次启动会把聊天服务器复制到 `$DSH_HOME/ttot-chat`，在其中安装 `express`、`multer` 与 `ws`，然后启动。Web GUI 中的 💬 按钮打开聊天。使用聊天的人用手机号注册（开发模式下服务器会打印或返回短信验证码），或让智能体为其创建一个 dsh-login 账号。当操作者在 GUI 中已登录 dsh-login 门禁时，打开聊天会单点登录：`ttot-ui` 从门禁会话签发一个短时效票据，聊天服务器将其兑换为聊天 token，这样 dsh-login 用户无需单独的聊天注册或密码即可进入。
 
 <a id="the-ttot-tool"></a>
 ### `ttot` 工具
@@ -41,7 +41,7 @@ pnpm dsh web --no-open
 <a id="understand-the-implementation"></a>
 ## 理解实现
 
-[`cordis.patch.yml`](cordis.patch.yml) 插入 `ttot`（依赖 `tools`）与 `ttot-ui`（依赖 `webServer`）。[`src/index.js`](src/index.js) 注册工具、在包内服务器副本变化时把 [`app/`](app) 复制到部署目录，并用 pidfile 与端口探测管理进程（[`src/server-manager.js`](src/server-manager.js)）。[`src/ui.js`](src/ui.js) 通过 `webserver/index-inject` 注入入口脚本，并在 `/ttot` 下代理聊天；配置了共享 MySQL 账号表时，[`src/dsh-users.js`](src/dsh-users.js) 读写该表。
+[`cordis.patch.yml`](cordis.patch.yml) 插入 `ttot`（依赖 `tools`）与 `ttot-ui`（依赖 `webServer`）。[`src/index.js`](src/index.js) 注册工具、在包内服务器副本变化时把 [`app/`](app) 复制到部署目录，并用 pidfile 与端口探测管理进程（[`src/server-manager.js`](src/server-manager.js)）。[`src/ui.js`](src/ui.js) 通过 `webserver/index-inject` 注入入口脚本，并在 `/ttot` 下代理聊天；[`src/dsh-users.js`](src/dsh-users.js) 读写 dsh-login 账号库——默认是内置的 SQLite 文件，当 `$DSH_HOME/dsh-login.json` 配置了共享 MySQL 表时则读写该表。单点登录：[`src/sso.js`](src/sso.js) 共享一个 HMAC 密钥，`ttot-ui` 在 `/ttot/sso` 把门禁会话解析为短时效票据，`app/server.js` 的 `/api/sso` 再将其兑换并自动创建聊天账号；这样门禁 cookie 永远不会发送到聊天服务器自身的源。
 
 聊天服务器把 SQLite 数据库写在部署目录下，并把聊天会话保存在该目录的 `.ttot-sessions.json`。
 
@@ -83,4 +83,4 @@ T-to-T (聊聊) instant-messaging app: manage the bundled chat server and operat
 - 聊天服务器运行在 harness 之外的独立端口；首次启动需要联网安装依赖。
 - 摄像头与麦克风需要访问服务器的 HTTPS 端口及其自签名证书。
 - 镜像生成的聊天账号带有一个由工具报告的口令；用户应在聊天界面中修改。
-- 未配置 MySQL 账号表时，`users`、`dsh-add`、`dsh-sync` 会报告没有共享账号库。
+- 没有 dsh-login 账号库时（既无 `$DSH_HOME/dsh-login.json`，也无 `/root/.dsh/dsh-login.json`），`users`、`dsh-add`、`dsh-sync` 会报告没有账号库。

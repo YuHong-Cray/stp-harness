@@ -84,14 +84,12 @@ import {
 } from './inner.ts'
 import { loginPage, modelsClosedPage, modelsPage, instanceAccountPage, usersPage } from './page.js'
 import {
-  applyModelConfig,
   applyMyModelDelete,
   applyMyModels,
   clearDefaultOps,
   isProviderId,
   setDefaultOps,
   summarizeModelConfig,
-  validateModelConfig,
   validateMyModels,
   type DescribedModels,
   type ModelRpc,
@@ -866,6 +864,7 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
    * @param presentedToken - the caller's current gate token, reused when valid.
    */
   const handoffRedirect = async (
+    req: IncomingMessage,
     res: ServerResponse,
     username: string,
     next: string,
@@ -902,6 +901,14 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
       ? presentedToken
       : sessions.issue(username)
     const cookies = [cookieHeader(COOKIE_NAME, token, cfg.sessionTtlSec)]
+    if (req.headers['x-dsh-login-json'] === '1') {
+      // The login page's JS caller cannot read a redirect's Location, so the
+      // handoff target is delivered in a JSON body instead (matching the
+      // administrator path in respondAdminEntry).
+      res.writeHead(200, { 'content-type': 'application/json', 'set-cookie': cookies, 'cache-control': 'no-store' })
+      res.end(JSON.stringify({ ok: true, target: location }))
+      return
+    }
     res.writeHead(302, { location, 'set-cookie': cookies, 'cache-control': 'no-store' })
     res.end()
   }
@@ -933,7 +940,7 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
     }
     const next = safeNext(url.searchParams.get('next'), '/', absoluteNextAllowed(cfg.instances.portBase, hubBindHost()))
     try {
-      await handoffRedirect(res, user, next, parseCookies(req.headers.cookie)[COOKIE_NAME])
+      await handoffRedirect(req, res, user, next, parseCookies(req.headers.cookie)[COOKIE_NAME])
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
       ctx.logger.warn(`dsh-login: instance handoff for ${user} failed: ${reason}`)
@@ -1039,7 +1046,7 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
       return
     }
     try {
-      await handoffRedirect(res, username, next)
+      await handoffRedirect(req, res, username, next)
     } catch (error) {
       ctx.logger.warn(`dsh-login: instance handoff for ${username} failed: ${String((error as Error).message)}`)
       json(res, 503, { error: `独立环境准备失败：${String((error as Error).message)}` })
@@ -1159,7 +1166,7 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
     }
     clearFallback()
     try {
-      await handoffRedirect(res, username, next)
+      await handoffRedirect(req, res, username, next)
     } catch (error) {
       json(res, 503, { error: `独立环境准备失败：${String((error as Error).message)}` })
     }
@@ -1324,7 +1331,11 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
       return
     }
     const action = `${USER_MODELS_PATH}?user=${encodeURIComponent(target)}`
-    const renderPage = (summary: DescribedModels, extra: { notice?: string; error?: string; readError?: string }, status = 200): void => {
+    const renderPage = (
+      summary: DescribedModels,
+      extra: { notice?: string; error?: string; readError?: string; draft?: Record<string, unknown> },
+      status = 200,
+    ): void => {
       html(res, status, modelsPage({
         heading: `${target} 的模型`,
         lead: '管理员代管：改动只写入该用户自己的实例配置，不影响 hub 或其他用户。',
@@ -1362,16 +1373,44 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
       const rpc: ModelRpc = (method, args) => instanceRpc(port, method, args)
       const modelAction = typeof body['action'] === 'string' ? body['action'] : ''
       const providerId = typeof body['providerId'] === 'string' ? body['providerId'].trim() : ''
+      const presetId = typeof body['presetId'] === 'string' ? body['presetId'].trim() : ''
       try {
+        if (modelAction === 'discover') {
+          const candidate = presetId !== '' ? presetId : providerId
+          const request: Record<string, unknown> = { provider: candidate }
+          if (body['kind'] === 'custom') {
+            const baseURL = typeof body['baseURL'] === 'string' ? body['baseURL'].trim() : ''
+            if (baseURL !== '') request['baseURL'] = baseURL
+            const api = typeof body['api'] === 'string' ? body['api'].trim() : ''
+            if (api !== '') request['api'] = api
+            const apiKey = typeof body['apiKey'] === 'string' ? body['apiKey'].trim() : ''
+            if (apiKey !== '') request['apiKey'] = apiKey
+          }
+          try {
+            const discovered = await rpc('llm/discoverModels', { settingsNs: 'llm-pi-ai', request })
+            json(res, 200, {
+              ok: true,
+              models: Array.isArray(discovered)
+                ? discovered.map(model => ({ id: String(model['id']), name: String(model['name'] ?? model['id']) }))
+                : [],
+            })
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error)
+            json(res, 502, { ok: false, error: `获取模型列表失败：${reason}` })
+          }
+          return
+        }
         if (modelAction === 'add') {
-          const parsed = validateModelConfig(body)
+          const candidate = presetId !== '' ? presetId : providerId
+          const existing = summary.providers.find(provider => provider.id === candidate)
+          const parsed = validateMyModels(body, existing)
           if (!parsed.ok) {
-            renderPage(summary, { error: parsed.error }, 400)
+            renderPage(summary, { error: parsed.error, draft: body }, 400)
             return
           }
-          await applyModelConfig(rpc, parsed.value)
+          await applyMyModels(rpc, parsed.value)
           res.writeHead(303, {
-            location: `${action}&notice=${encodeURIComponent(`已写入 provider ${parsed.value.providerId}（模型 ${parsed.value.modelId}）`)}`,
+            location: `${action}&notice=${encodeURIComponent(`已保存 provider ${parsed.value.providerId}`)}`,
             'cache-control': 'no-store',
           })
           res.end()
@@ -1414,11 +1453,11 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
           res.end()
           return
         }
-        renderPage(summary, { error: ERRORS.unknownAction }, 400)
+        renderPage(summary, { error: ERRORS.unknownAction, draft: body }, 400)
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
         ctx.logger.warn(`dsh-login: the admin model action for ${JSON.stringify(target)} failed: ${reason}`)
-        renderPage(summary, { error: `写入失败：${reason}` }, 503)
+        renderPage(summary, { error: `写入失败：${reason}`, draft: body }, 503)
       }
       return
     }
@@ -1505,7 +1544,18 @@ async function mountGate(ctx: Context, rowConfig: Config = {}): Promise<void> {
     }
     if (path === LOGOUT_PATH && (req.method === 'GET' || req.method === 'POST')) {
       sessions.drop(parseCookies(req.headers.cookie)[COOKIE_NAME])
-      res.writeHead(302, { location: ERRORS.logoutRedirect, 'set-cookie': [clearCookieHeader(COOKIE_NAME)], 'cache-control': 'no-store' })
+      const cookies = [clearCookieHeader(COOKIE_NAME)]
+      // Full logout: also clear every instance inner cookie this hub has
+      // ensured on the same host, so a signed-in user is not left holding a
+      // live instance session after the hub session is revoked.
+      const host = hubBindHost()
+      let cleared = 0
+      for (const port of knownPorts.values()) {
+        if (cleared >= 60) break
+        cookies.push(clearCookieHeader(innerCookieName(instanceAuthority(host, port))))
+        cleared += 1
+      }
+      res.writeHead(302, { location: ERRORS.logoutRedirect, 'set-cookie': cookies, 'cache-control': 'no-store' })
       res.end()
       return
     }
@@ -1833,7 +1883,7 @@ function mountInstanceGate(ctx: Context, cfg: InstanceConfig): void {
     const render = (
       status: number,
       summary: DescribedModels,
-      extra: { notice?: string; error?: string; readError?: string },
+      extra: { notice?: string; error?: string; readError?: string; draft?: Record<string, unknown> },
     ): void => {
       html(res, status, modelsPage({
         heading: '我的模型',
@@ -1873,12 +1923,37 @@ function mountInstanceGate(ctx: Context, cfg: InstanceConfig): void {
       const presetId = typeof body['presetId'] === 'string' ? body['presetId'].trim() : ''
       const rpc: ModelRpc = (method, args) => selfRpc(req, method, args)
       try {
+        if (modelAction === 'discover') {
+          const candidate = presetId !== '' ? presetId : providerId
+          const request: Record<string, unknown> = { provider: candidate }
+          if (body['kind'] === 'custom') {
+            const baseURL = typeof body['baseURL'] === 'string' ? body['baseURL'].trim() : ''
+            if (baseURL !== '') request['baseURL'] = baseURL
+            const api = typeof body['api'] === 'string' ? body['api'].trim() : ''
+            if (api !== '') request['api'] = api
+            const apiKey = typeof body['apiKey'] === 'string' ? body['apiKey'].trim() : ''
+            if (apiKey !== '') request['apiKey'] = apiKey
+          }
+          try {
+            const discovered = await selfRpc(req, 'llm/discoverModels', { settingsNs: 'llm-pi-ai', request })
+            json(res, 200, {
+              ok: true,
+              models: Array.isArray(discovered)
+                ? discovered.map(model => ({ id: String(model['id']), name: String(model['name'] ?? model['id']) }))
+                : [],
+            })
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error)
+            json(res, 502, { ok: false, error: `获取模型列表失败：${reason}` })
+          }
+          return
+        }
         if (modelAction === 'add') {
           const candidate = presetId !== '' ? presetId : providerId
           const existing = summary.providers.find(provider => provider.id === candidate)
           const parsed = validateMyModels(body, existing)
           if (!parsed.ok) {
-            render(400, summary, { error: parsed.error, ...readError === undefined ? {} : { readError } })
+            render(400, summary, { error: parsed.error, draft: body, ...readError === undefined ? {} : { readError } })
             return
           }
           if (body['kind'] === 'preset' && parsed.value.setDefault !== undefined) {
@@ -1889,7 +1964,7 @@ function mountInstanceGate(ctx: Context, cfg: InstanceConfig): void {
               })
               if (Array.isArray(discovered) && discovered.length > 0
                 && !discovered.some(model => isRecord(model) && model['id'] === parsed.value.setDefault?.model)) {
-                render(400, summary, { error: `默认模型 ${parsed.value.setDefault.model} 不在 ${parsed.value.providerId} 的模型目录内` })
+                render(400, summary, { error: `默认模型 ${parsed.value.setDefault.model} 不在 ${parsed.value.providerId} 的模型目录内`, draft: body })
                 return
               }
             } catch {
@@ -1939,11 +2014,11 @@ function mountInstanceGate(ctx: Context, cfg: InstanceConfig): void {
           res.end()
           return
         }
-        render(400, summary, { error: ERRORS.unknownAction })
+        render(400, summary, { error: ERRORS.unknownAction, draft: body })
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
         ctx.logger.warn(`dsh-login: the self-service model action failed: ${reason}`)
-        render(503, summary, { error: `写入失败：${reason}`, ...readError === undefined ? {} : { readError } })
+        render(503, summary, { error: `写入失败：${reason}`, draft: body, ...readError === undefined ? {} : { readError } })
       }
       return
     }
@@ -1981,7 +2056,12 @@ function mountInstanceGate(ctx: Context, cfg: InstanceConfig): void {
       if (path === logoutPath) {
         const authority = requestAuthority(req.headers.host)
         const cookies = authority === undefined ? [] : [clearCookieHeader(innerCookieName(authority))]
-        res.writeHead(302, { location: cfg.hubBase, 'set-cookie': cookies, 'cache-control': 'no-store' })
+        // Chain to the hub's own logout instead of the bare hub root: a regular
+        // user still holds a valid hub session, and landing on the bare root
+        // sends them through /dsh-login/enter, which mints a fresh handoff and
+        // logs them straight back in — so the logout would be a no-op.
+        const hubLogout = `${cfg.hubBase.replace(/\/+$/, '')}/dsh-login/logout`
+        res.writeHead(302, { location: hubLogout, 'set-cookie': cookies, 'cache-control': 'no-store' })
         res.end()
         return
       }

@@ -425,7 +425,8 @@
       // the source launch resolves it without built `lib/`.
       "@deepseek-ai/dsh-login/client": ["./packages/experimental/login/src/client"],
       "@deepseek-ai/dsh-remote-development/client": ["./packages/experimental/remote-development/src/client"],
-      "@deepseek-ai/dsh-ttot-chat/ui": ["./packages/experimental/ttot-chat/src/ui.ts"],
+      "@deepseek-ai/dsh-ttot-chat/ui": ["./packages/experimental/ttot-chat/src/ui.js"],
+      "@deepseek-ai/dsh-ttot-chat": ["./packages/experimental/ttot-chat/src/index.js"],
       // BEGIN generated package aliases — pnpm run gen-tsconfig-paths
       "@deepseek-ai/dsh-acp": ["./packages/acp/acp/src"],
       "@deepseek-ai/dsh-acp-app": ["./packages/bundle/acp-app/src"],
@@ -619,7 +620,6 @@
       "@deepseek-ai/dsh-tool-working-directory": ["./packages/session/tool-working-directory/src"],
       "@deepseek-ai/dsh-tool-workspace-dependencies": ["./packages/skill/tool-workspace-dependencies/src"],
       "@deepseek-ai/dsh-tools": ["./packages/core/tools/src"],
-      "@deepseek-ai/dsh-ttot-chat": ["./packages/experimental/ttot-chat/src"],
       "@deepseek-ai/dsh-user-approval": ["./packages/interaction/user-approval/src"],
       "@deepseek-ai/dsh-user-questions": ["./packages/interaction/user-questions/src"],
       "@deepseek-ai/dsh-web": ["./packages/web/web/src"],

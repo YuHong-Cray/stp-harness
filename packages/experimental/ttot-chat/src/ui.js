@@ -20,6 +20,7 @@ import path from 'node:path'
 import net from 'node:net'
 import http from 'node:http'
 import { fileURLToPath } from 'node:url'
+import { resolveLoginUser, signSsoTicket } from './sso.js'
 
 /** Stable Cordis plugin name. */
 export const name = 'ttot-ui'
@@ -118,6 +119,25 @@ function makeWsHandler(port) {
 }
 
 /**
+ * Build the SSO ticket handler: resolve the acting dsh-login user from the gate
+ * cookie and return a short-lived signed ticket, or 401 when no gate session.
+ * @returns a request handler for `GET /ttot/sso`.
+ */
+function makeSsoHandler() {
+  return (req, res) => {
+    const user = resolveLoginUser(req.headers.cookie)
+    if (!user) {
+      res.writeHead(401, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(JSON.stringify({ ok: false, error: '未登录' }))
+      return
+    }
+    const ticket = signSsoTicket(user.username, user.role)
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+    res.end(JSON.stringify({ ok: true, ticket, username: user.username, role: user.role }))
+  }
+}
+
+/**
  * Mount the entry button and the same-origin chat proxy.
  * @param ctx - plugin context carrying the webserver service.
  * @param config - this row's config; `webActor` pins the auto-login user.
@@ -132,6 +152,11 @@ export function apply(ctx, config) {
     try {
       teardown.push(webServer.register({ kind: 'prefix', path: PREFIX, handler: makeHttpHandler(port, preferred) }))
       teardown.push(webServer.registerUpgrade({ path: WS_PATH, handler: makeWsHandler(port) }))
+      // Exact SSO route: resolve the dsh-login gate cookie and mint a short-lived
+      // ticket the chat page carries to the chat server at its own origin. The
+      // long-running dsh-login gate cookie never reaches the chat origin (SameSite
+      // Strict + schemeful cross-site), so this origin signs the ticket.
+      teardown.push(webServer.register({ kind: 'exact', path: PREFIX + '/sso', handler: makeSsoHandler() }))
       proxied = true
     } catch {
       // A composition without the exact routes keeps the direct-port button.

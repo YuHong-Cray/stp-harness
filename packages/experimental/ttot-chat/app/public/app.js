@@ -54,11 +54,7 @@ let incomingReqs = [];       // [{ requestId, userId }]
 let pendingUsers = [];       // for admin: [{ id, username, created_at }]
 
 const $ = (s) => document.querySelector(s);
-const authOverlay = $('#auth-overlay');
 const chatContainer = $('#chat-container');
-const loginForm = $('#login-form');
-const registerForm = $('#register-form');
-const tabs = document.querySelectorAll('.tab');
 const msgInput = $('#msg-input');
 const sendBtn = $('#send-btn');
 const inputArea = $('#input-area');
@@ -68,7 +64,6 @@ const userCountEl = $('#user-count');
 const userSearch = $('#user-search');
 const typingIndicator = $('#typing-indicator');
 const myNameEl = $('#my-name');
-const logoutBtn = $('#logout-btn');
 const fileInput = $('#file-input');
 const uploadBtn = $('#upload-btn');
 const screenshotBtn = $('#screenshot-btn');
@@ -82,11 +77,7 @@ const adminPanel = $('#admin-panel');
 const adminToggle = $('#admin-toggle');
 const adminBody = $('#admin-body');
 const adminList = $('#admin-list');
-const changePwBtn = $('#change-pw-btn');
 const confRoomBtn = $('#conf-room-btn');
-const pwModal = $('#pw-modal');
-const pwForm = $('#pw-form');
-const pwCancel = $('#pw-cancel');
 const soundToggle = $('#sound-toggle');
 const profileBtn = $('#profile-btn');
 const footerMore = $('#footer-more');
@@ -189,16 +180,6 @@ const confMainVideo = $('#conf-main-video');
 const confMainPlaceholder = $('#conf-main-placeholder');
 const confEndBtn = $('#conf-end-btn');
 
-// ── Tab switching ──
-tabs.forEach((tab) => {
-  tab.addEventListener('click', () => {
-    tabs.forEach((t) => t.classList.remove('active'));
-    tab.classList.add('active');
-    loginForm.classList.toggle('hidden', tab.dataset.tab !== 'login');
-    registerForm.classList.toggle('hidden', tab.dataset.tab !== 'register');
-  });
-});
-
 // ── HTTP helpers ──
 async function api(method, url, body) {
   const headers = { 'Content-Type': 'application/json' };
@@ -209,78 +190,13 @@ async function api(method, url, body) {
   return data;
 }
 
-// ── Auth ──
-loginForm.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const [username, password] = e.target.querySelectorAll('input');
-  const errEl = e.target.querySelector('.auth-error');
-  try {
-    const data = await api('POST', '/api/login', { username: username.value, password: password.value });
-    onAuthSuccess(data.token, data.username, data.role);
-  } catch (err) {
-    if (err.pending) errEl.textContent = '账号待管理员审批，请等待';
-    else errEl.textContent = err.error || '登录失败';
-  }
-});
-
-// SMS 验证码发送 (带倒计时)
-const sendCodeBtn = $('#send-code-btn');
-let codeCountdown = 0;
-sendCodeBtn.addEventListener('click', async () => {
-  if (codeCountdown > 0) return;
-  const phone = $('#reg-phone').value.trim();
-  const errEl = registerForm.querySelector('.auth-error');
-  if (!/^1\d{10}$/.test(phone)) {
-    errEl.textContent = '请输入正确的11位手机号';
-    return;
-  }
-  errEl.textContent = '';
-  sendCodeBtn.disabled = true;
-  sendCodeBtn.textContent = '发送中...';
-  try {
-    const data = await api('POST', '/api/sms/send-code', { phone });
-    errEl.style.color = '#4caf50';
-    errEl.textContent = data.message || '验证码已发送';
-    // 开始60秒倒计时
-    codeCountdown = 60;
-    sendCodeBtn.textContent = `${codeCountdown}s`;
-    const timer = setInterval(() => {
-      codeCountdown--;
-      if (codeCountdown <= 0) {
-        clearInterval(timer);
-        sendCodeBtn.textContent = '重新发送';
-        sendCodeBtn.disabled = false;
-      } else {
-        sendCodeBtn.textContent = `${codeCountdown}s`;
-      }
-    }, 1000);
-  } catch (err) {
-    errEl.style.color = '#e74c3c';
-    errEl.textContent = err.error || '发送失败';
-    sendCodeBtn.disabled = false;
-    sendCodeBtn.textContent = '发送验证码';
-  }
-});
-
-registerForm.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const phone = $('#reg-phone').value.trim();
-  const code = $('#reg-code').value.trim();
-  const inputs = e.target.querySelectorAll('input[type="password"]');
-  const password = inputs[0].value;
-  const confirm = inputs[1].value;
-  const errEl = e.target.querySelector('.auth-error');
-  if (password !== confirm) {
-    errEl.textContent = '两次密码输入不一致';
-    return;
-  }
-  try {
-    const data = await api('POST', '/api/register', { phone, code, password });
-    onAuthSuccess(data.token, data.username, data.role);
-  } catch (err) {
-    errEl.textContent = err.error || '注册失败';
-  }
-});
+// Login is handled by dsh-login (the DSH GUI gate). The chat is expected to be
+// opened through the GUI (same-origin /ttot/), so sending an unauthenticated
+// visitor to the gate's login page is enough.
+function redirectToLogin() {
+  const next = location.pathname + location.search;
+  window.location.href = '/dsh-login/login' + (next && next !== '/' ? '?next=' + encodeURIComponent(next) : '');
+}
 
 function onAuthSuccess(newToken, name, role) {
   token = newToken;
@@ -288,7 +204,6 @@ function onAuthSuccess(newToken, name, role) {
   myRole = role;
   localStorage.setItem('chat_token', token);
   localStorage.setItem('chat_username', name);
-  authOverlay.classList.add('hidden');
   chatContainer.classList.remove('hidden');
   myNameEl.innerHTML = name + (role === 'admin' ? '<span class="admin-badge">管理员</span>' : '');
   if (role === 'admin') adminPanel.classList.remove('hidden');
@@ -298,78 +213,61 @@ function onAuthSuccess(newToken, name, role) {
   connectWebSocket();
 }
 
-logoutBtn.addEventListener('click', () => {
-  if (ws) ws.close();
-  token = null;
-  myUsername = '';
-  myUserId = null;
-  myRole = null;
-  currentPrivatePartner = null;
-  Object.keys(privateMessages).forEach(k => delete privateMessages[k]);
-  friendIds = []; outgoingIds = []; incomingReqs = [];
-  localStorage.removeItem('chat_token');
-  localStorage.removeItem('chat_username');
-  chatContainer.classList.add('hidden');
-  adminPanel.classList.add('hidden');
-  messagesEl.innerHTML = '';
-  userListEl.innerHTML = '';
-  authOverlay.classList.remove('hidden');
-  loginForm.querySelector('input').focus();
-});
+function enterChat() {
+  chatContainer.classList.remove('hidden');
+  msgInput.focus();
+  connectWebSocket();
+}
 
 // ── Auto login ──
 if (token && myUsername) {
-  // Validate token via lightweight API call first
+  // Validate the stored token before entering.
   api('GET', '/api/friends/statuses').then(() => {
     myNameEl.textContent = myUsername;
-    authOverlay.classList.add('hidden');
-    chatContainer.classList.remove('hidden');
-    msgInput.focus();
-    connectWebSocket();
+    enterChat();
   }).catch(() => {
     token = null;
     myUsername = '';
     localStorage.removeItem('chat_token');
     localStorage.removeItem('chat_username');
+    redirectToLogin();
   });
+} else {
+  // ── Single sign-on: a ticket from the GUI (dsh-login cookie) is in ?sso=, or
+  // we mint one ourselves via /ttot/sso (same-origin with the GUI). The gate
+  // cookie never reaches this origin, so the GUI signs a short-lived ticket that
+  // we exchange here for a chat token. Without one, send the visitor to the
+  // dsh-login login page.
+  let ssoTicket = null;
+  try { ssoTicket = new URLSearchParams(location.search).get('sso'); } catch (e) {}
+  const useTicket = (ticket) => {
+    if (!ticket) { redirectToLogin(); return; }
+    fetch('/api/sso', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticket }),
+    }).then((r) => r.ok ? r.json() : Promise.reject({ status: r.status }))
+      .then((data) => {
+        if (data && data.token) {
+          // Drop the ticket from the URL so it is not replayed or leaked.
+          try { history.replaceState({}, '', location.pathname + location.hash); } catch (e) {}
+          onAuthSuccess(data.token, data.username, data.role);
+        } else {
+          throw { status: 401 };
+        }
+      })
+      .catch(() => redirectToLogin());
+  };
+  if (ssoTicket) {
+    useTicket(ssoTicket);
+  } else {
+    // Ask the GUI (same-origin /ttot) to mint a ticket from the dsh-login session.
+    fetch('/ttot/sso', { method: 'GET', credentials: 'same-origin', cache: 'no-store' })
+      .then((r) => r.ok ? r.json() : null)
+      .then((d) => useTicket(d && d.ticket ? d.ticket : null))
+      .catch(() => redirectToLogin());
+  }
 }
-
-// ── Change Password ──
-changePwBtn.addEventListener('click', () => {
-  pwModal.classList.remove('hidden');
-  pwForm.querySelectorAll('input').forEach(i => i.value = '');
-  pwForm.querySelector('.auth-error').textContent = '';
-  pwForm.querySelector('.auth-success').textContent = '';
-  pwForm.querySelector('input').focus();
-});
-
-pwCancel.addEventListener('click', () => pwModal.classList.add('hidden'));
-pwModal.addEventListener('click', (e) => { if (e.target === pwModal) pwModal.classList.add('hidden'); });
-
-pwForm.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const [oldPw, newPw, confirmPw] = e.target.querySelectorAll('input');
-  const errEl = e.target.querySelector('.auth-error');
-  const okEl = e.target.querySelector('.auth-success');
-  errEl.textContent = '';
-  okEl.textContent = '';
-
-  if (newPw.value !== confirmPw.value) {
-    errEl.textContent = '两次新密码输入不一致';
-    return;
-  }
-
-  try {
-    const data = await api('POST', '/api/change-password', { oldPassword: oldPw.value, newPassword: newPw.value });
-    okEl.textContent = '密码修改成功！';
-    oldPw.value = '';
-    newPw.value = '';
-    confirmPw.value = '';
-    setTimeout(() => pwModal.classList.add('hidden'), 1500);
-  } catch (err) {
-    errEl.textContent = err.error || '修改失败';
-  }
-});
 
 // ── Profile ──
 profileBtn.addEventListener('click', openProfileModal);
@@ -1483,8 +1381,11 @@ function connectWebSocket() {
         break;
 
       case 'auth_error':
-        document.querySelector('#login-form .auth-error').textContent = '认证已失效，请重新登录';
-        logoutBtn.click();
+        token = null;
+        myUsername = '';
+        localStorage.removeItem('chat_token');
+        localStorage.removeItem('chat_username');
+        redirectToLogin();
         break;
 
       case 'users':

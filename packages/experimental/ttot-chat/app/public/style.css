@@ -775,3 +775,61 @@ body[data-ds-dark-theme] {
 /* Dark scrollbar */
 body[data-ds-dark-theme] ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.2); background-clip: padding-box; }
 body[data-ds-dark-theme] ::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.3); background-clip: padding-box; }
+
+
+/* ============================================================
+   DSH fidelity pass — align to @deepseek-ai/ui-theme design tokens.
+   dsh uses small radii, hairline elevation (0.5px stroke + soft
+   shadow), a 14px base type scale and flat surfaces. This strips
+   the consumer-chat flourishes (gradients, pill inputs, heavy
+   shadows) so the page reads like DeepSeek Harness.
+   ============================================================ */
+:root {
+  --t-radius-xs: 6px;
+  --t-radius-sm: 8px;
+  --t-radius-md: 12px;
+  --t-radius-lg: 14px;
+  --t-shadow-lv1: 0 2px 4px 0 rgba(0, 0, 0, 0.05);
+  --t-shadow-lv2: 0 4px 12px 0 rgba(0, 0, 0, 0.02), 0 2px 8px 0 rgba(0, 0, 0, 0.04);
+  --t-shadow-lv3: 0 0 1px 0 rgba(0, 0, 0, 0.2), 0 0 4px 0 rgba(0, 0, 0, 0.02), 0 12px 32px 0 rgba(0, 0, 0, 0.08);
+}
+
+/* ---- Auth: flat DSH surface, subtle brand wash ---- */
+#auth-overlay {
+  background:
+    linear-gradient(180deg, rgba(65, 118, 230, 0.06), transparent 45%),
+    var(--t-bg-module);
+}
+.auth-box { box-shadow: var(--t-shadow-lv2); }
+.auth-box .brand-mark {
+  background: var(--t-accent);
+  box-shadow: 0 2px 8px rgba(65, 118, 230, 0.26);
+}
+.auth-form button[type="submit"], #send-code-btn { font-size: 14px; font-weight: 600; }
+
+/* ---- Headers: compact DSH title on a hairline bar ---- */
+#chat-header { padding: 12px 20px; }
+#chat-header h2 { font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
+.sidebar-header { padding: 14px 16px 8px; }
+.sidebar-header h3 { font-size: 14px; font-weight: 600; letter-spacing: 0.01em; }
+#user-search { border-radius: var(--t-radius-sm); }
+
+/* ---- Composer: DSH rounded-rect input + solid primary button ---- */
+#msg-input { border-radius: var(--t-radius-md); }
+#send-btn { border-radius: var(--t-radius-md); padding: 0 16px; }
+#input-area { padding: 12px 20px; }
+
+
+/* ---- Cards: hairline elevation, not floating shadows ---- */
+.moment-card, .inline-moment-card { box-shadow: var(--t-shadow-lv1); border: 1px solid var(--t-border-soft); }
+.moment-card:hover, .inline-moment-card:hover { box-shadow: var(--t-shadow-lv2); }
+#chat-toast { box-shadow: var(--t-shadow-lv3); }
+.footer-extra { box-shadow: var(--t-shadow-lv2); border: 1px solid var(--t-border-soft); }
+
+/* ---- Restrain hover lift on icon buttons ---- */
+#input-area button:hover, .footer-actions button:hover { transform: none; }
+
+/* ---- Dialog/texture consistency ---- */
+#call-audio-placeholder, #conf-chat-msg .conf-chat-sender, .conf-transfer-btn, .conf-invite-friend-btn {
+  font-family: var(--t-font);
+}

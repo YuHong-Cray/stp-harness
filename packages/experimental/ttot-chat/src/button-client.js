@@ -2,6 +2,22 @@
   if (window.__TTOT_CHAT_UI__) return;
   window.__TTOT_CHAT_UI__ = true;
   var cfg = __TTOT_CFG__;
+  // Single sign-on: ask the GUI for a short-lived ticket (the dsh-login cookie is
+  // only valid here, not at the chat's own origin). A 401 means not logged in.
+  // The ticket is fetched lazily on open, then cached for the page lifetime so a
+  // quick first click never races the request.
+  var ssoTicketPromise = null;
+  function getSsoTicket() {
+    if (ssoTicketPromise) return ssoTicketPromise;
+    ssoTicketPromise = Promise.resolve().then(function () {
+      if (!window.fetch) return null;
+      return fetch('/ttot/sso', { method: 'GET', credentials: 'same-origin', cache: 'no-store' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (data) { return data && data.ticket ? data.ticket : null; })
+        .catch(function () { return null; });
+    });
+    return ssoTicketPromise;
+  }
   // WebRTC features (screenshot / voice / video) need a secure context.
   //   - localhost is always a secure context, so the same-origin /ttot/ proxy
   //     (which keeps auto-login) already works there.
@@ -24,7 +40,18 @@
       return '?theme=light';
     } catch (e) { return ''; }
   }
-  function chatHref() { return CHAT_HREF + themeQuery(); }
+  // Open the chat URL, carrying the SSO ticket so the chat page auto-logs-in
+  // when the operator has a dsh-login session. Without one, open as-is (the
+  // chat shows its own login page).
+  function openChat() {
+    getSsoTicket().then(function (ticket) {
+      var base = CHAT_HREF;
+      if (ticket) base += (base.indexOf('?') === -1 ? '?' : '&') + 'sso=' + encodeURIComponent(ticket);
+      window.open(base + themeQuery(), '_blank', 'noopener');
+    }).catch(function () {
+      window.open(CHAT_HREF + themeQuery(), '_blank', 'noopener');
+    });
+  }
 
   // ── 1) The dsh-login gate injects its floating 账户 <a> as static index
   //      HTML (id dsh-login-acct, bottom-right). That entry now lives on the
@@ -113,7 +140,7 @@
     if (!dragging) return;
     dragging = false;
     btn.style.cursor = 'grab';
-    if (!moved) { window.open(chatHref(), '_blank', 'noopener'); return; }
+    if (!moved) { openChat(); return; }
     userMoved = true;
     try {
       localStorage.setItem(KEY, JSON.stringify({ left: parseInt(btn.style.left, 10), top: parseInt(btn.style.top, 10) }));
@@ -173,6 +200,14 @@
     a.target = '_blank';
     a.rel = 'noopener';
     a.title = door.title + ' — ' + door.href + '（新标签页打开）';
+    // The 聊天 door carries the SSO ticket, so open it through the ticket-aware
+    // path rather than a plain link (which would land on the login page).
+    if (door.href === CHAT_HREF) {
+      a.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        openChat();
+      });
+    }
     var icon = document.createElement('span');
     icon.className = 'ttot-door-icon';
     icon.setAttribute('aria-hidden', 'true');
